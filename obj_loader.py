@@ -1,240 +1,274 @@
-# obj_loader.py
+# obj_loader.py - Assimp-based FBX and 3D Model Loader
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple, Optional, Callable
+from typing import List, Tuple, Optional, Callable
 import os
-import re
 
 from OpenGL.GL import *
 
+try:
+    import pyassimp
+    from pyassimp import load as assimp_load
+    from pyassimp import postprocess
+    ASSIMP_AVAILABLE = True
+except ImportError:
+    ASSIMP_AVAILABLE = False
+    print("Warning: pyassimp not installed. Install with: pip install pyassimp")
+
 
 # ============================================================
-#  MATERIALS
+#  ASSIMP-BASED LOADER (FBX and other formats)
 # ============================================================
 
 @dataclass
-class ObjMaterial:
+class AssimpMaterial:
+    """Material loaded via Assimp"""
     name: str
-    Ka: Tuple[float, float, float] = (0.2, 0.2, 0.2)
-    Kd: Tuple[float, float, float] = (0.8, 0.8, 0.8)
-    Ks: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-    Ns: float = 0.0
-    d: float = 1.0
-    map_Kd: Optional[str] = None
+    diffuse: Tuple[float, float, float, float] = (0.8, 0.8, 0.8, 1.0)
+    ambient: Tuple[float, float, float, float] = (0.2, 0.2, 0.2, 1.0)
+    specular: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+    shininess: float = 0.0
+    texture_path: Optional[str] = None
     texture_id: Optional[int] = None
 
 
-def load_mtl(path: str, texture_loader: Optional[Callable[[str], int]] = None) -> Dict[str, ObjMaterial]:
-    materials: Dict[str, ObjMaterial] = {}
-    cur: Optional[ObjMaterial] = None
-
-    dirname = os.path.dirname(path)
-
-    if not os.path.isfile(path):
-        return materials
-
-    with open(path, "r", encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            if not line.strip() or line.startswith("#"):
-                continue
-            parts = line.split()
-            cmd = parts[0]
-
-            if cmd == "newmtl":
-                name = parts[1]
-                cur = ObjMaterial(name=name)
-                materials[name] = cur
-
-            elif cur is None:
-                continue
-
-            elif cmd == "Ka" and len(parts) >= 4:
-                cur.Ka = tuple(map(float, parts[1:4]))
-            elif cmd == "Kd" and len(parts) >= 4:
-                cur.Kd = tuple(map(float, parts[1:4]))
-            elif cmd == "Ks" and len(parts) >= 4:
-                cur.Ks = tuple(map(float, parts[1:4]))
-            elif cmd == "Ns" and len(parts) >= 2:
-                cur.Ns = float(parts[1])
-            elif cmd in ("d", "Tr") and len(parts) >= 2:
-                cur.d = float(parts[1])
-            elif cmd == "map_Kd" and len(parts) >= 2:
-                tex_name = " ".join(parts[1:])
-                tex_path = os.path.join(dirname, tex_name)
-                cur.map_Kd = tex_path
-                if texture_loader is not None and os.path.isfile(tex_path):
-                    cur.texture_id = texture_loader(tex_path)
-
-    return materials
-
-
-# ============================================================
-#  GEOMETRY
-# ============================================================
-
 @dataclass
-class Triangle:
-    pos: List[Tuple[float, float, float]] = field(default_factory=list)
-    uv: List[Tuple[float, float]] = field(default_factory=list)
-    norm: List[Tuple[float, float, float]] = field(default_factory=list)
+class AssimpMesh:
+    """Mesh data loaded via Assimp"""
+    name: str
+    vertices: List[Tuple[float, float, float]] = field(default_factory=list)
+    normals: List[Tuple[float, float, float]] = field(default_factory=list)
+    texcoords: List[Tuple[float, float]] = field(default_factory=list)
+    indices: List[int] = field(default_factory=list)
+    material_index: Optional[int] = None
 
 
-class ObjSubmesh:
-    def __init__(self, name: str):
-        self.name = name
-        self.material_name: Optional[str] = None
-        self.triangles: List[Triangle] = []
+class AssimpModel:
+    """
+    Loads 3D models using Assimp library.
+    Supports FBX, OBJ, DAE, GLTF, and many other formats.
+    """
 
-    def compute_bbox_xz(self) -> Tuple[float, float, float, float]:
-        xs: List[float] = []
-        zs: List[float] = []
-        for tri in self.triangles:
-            for (x, y, z) in tri.pos:
-                xs.append(x)
-                zs.append(z)
-        if not xs or not zs:
-            return 0.0, 0.0, 1.0, 1.0
-        min_x, max_x = min(xs), max(xs)
-        min_z, max_z = min(zs), max(zs)
-        size_x = max_x - min_x or 1.0
-        size_z = max_z - min_z or 1.0
-        cx = 0.5 * (min_x + max_x)
-        cz = 0.5 * (min_z + max_z)
-        return cx, cz, size_x, size_z
-
-
-class ObjModel:
     def __init__(
         self,
         path: str,
-        materials: Dict[str, ObjMaterial],
-        texture_loader: Optional[Callable[[str], int]] = None,  # kept for compatibility (unused)
+        texture_loader: Optional[Callable[[str], int]] = None,
+        post_processing_flags: Optional[int] = None,
     ):
+        if not ASSIMP_AVAILABLE:
+            raise ImportError("pyassimp is not installed. Install it with: pip install pyassimp")
+
         self.path = path
-        self.materials = materials
-        self.submeshes: Dict[str, ObjSubmesh] = {}
-        # maps group name -> object name (o ...)
-        self.group_to_object: Dict[str, str] = {}
+        self.texture_loader = texture_loader
+        self.meshes: List[AssimpMesh] = []
+        self.materials: List[AssimpMaterial] = []
+        self.scene = None
 
-        self._load_obj(path)
+        # Default post-processing flags for optimal mesh quality
+        if post_processing_flags is None:
+            post_processing_flags = (
+                postprocess.aiProcess_Triangulate |
+                postprocess.aiProcess_GenSmoothNormals |
+                postprocess.aiProcess_FlipUVs |
+                postprocess.aiProcess_JoinIdenticalVertices |
+                postprocess.aiProcess_OptimizeMeshes
+            )
 
-    # --------------------------------------------------------
-    #  OBJ PARSER
-    # --------------------------------------------------------
-    def _load_obj(self, path: str) -> None:
-        dirname = os.path.dirname(path)
+        self._load_model(path, post_processing_flags)
 
-        positions: List[Tuple[float, float, float]] = [None]  # 1-indexed
-        texcoords: List[Tuple[float, float]] = [None]
-        normals: List[Tuple[float, float, float]] = [None]
-
-        current_submesh: Optional[ObjSubmesh] = None
-        current_obj_name: str = ""
-        current_mtl: Optional[str] = None
-
-        face_re = re.compile(r"(\d+)(?:/(\d*)?(?:/(\d+))?)?")
-
+    def _load_model(self, path: str, flags: int) -> None:
+        """Load the model file using Assimp"""
         if not os.path.isfile(path):
+            raise FileNotFoundError(f"Model file not found: {path}")
+
+        try:
+            # Load the scene
+            self.scene = assimp_load(path, processing=flags)
+
+            # Load materials first
+            self._load_materials()
+
+            # Then load meshes
+            self._load_meshes()
+
+        except Exception as e:
+            raise RuntimeError(f"Failed to load model with Assimp: {e}")
+
+    def _load_materials(self) -> None:
+        """Extract materials from the Assimp scene"""
+        if not self.scene or not hasattr(self.scene, 'materials'):
             return
 
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line or line.startswith("#"):
-                    continue
-                parts = line.split()
-                cmd = parts[0]
+        dirname = os.path.dirname(self.path)
 
-                if cmd == "v" and len(parts) >= 4:
-                    positions.append(tuple(map(float, parts[1:4])))
+        for mat in self.scene.materials:
+            material = AssimpMaterial(name=str(mat.properties.get(('name', 0), 'default')))
 
-                elif cmd == "vt" and len(parts) >= 3:
-                    u, v = map(float, parts[1:3])
-                    texcoords.append((u, v))
+            # Get diffuse color
+            diffuse = mat.properties.get(('diffuse', 0))
+            if diffuse is not None:
+                if len(diffuse) == 3:
+                    material.diffuse = (*diffuse, 1.0)
+                elif len(diffuse) == 4:
+                    material.diffuse = tuple(diffuse)
 
-                elif cmd == "vn" and len(parts) >= 4:
-                    normals.append(tuple(map(float, parts[1:4])))
+            # Get ambient color
+            ambient = mat.properties.get(('ambient', 0))
+            if ambient is not None:
+                if len(ambient) == 3:
+                    material.ambient = (*ambient, 1.0)
+                elif len(ambient) == 4:
+                    material.ambient = tuple(ambient)
 
-                elif cmd == "o" and len(parts) >= 2:
-                    current_obj_name = parts[1]
+            # Get specular color
+            specular = mat.properties.get(('specular', 0))
+            if specular is not None:
+                if len(specular) == 3:
+                    material.specular = (*specular, 1.0)
+                elif len(specular) == 4:
+                    material.specular = tuple(specular)
 
-                elif cmd == "g" and len(parts) >= 2:
-                    gname = parts[1]
-                    if gname not in self.submeshes:
-                        self.submeshes[gname] = ObjSubmesh(gname)
-                    current_submesh = self.submeshes[gname]
-                    current_submesh.material_name = current_mtl
-                    if current_obj_name:
-                        self.group_to_object[gname] = current_obj_name
+            # Get shininess
+            shininess = mat.properties.get(('shininess', 0))
+            if shininess is not None:
+                material.shininess = float(shininess)
 
-                elif cmd == "usemtl" and len(parts) >= 2:
-                    current_mtl = parts[1]
-                    if current_submesh is not None:
-                        current_submesh.material_name = current_mtl
+            # Get texture path
+            tex_diffuse = mat.properties.get(('file', 1))  # texture type 1 is diffuse
+            if tex_diffuse:
+                tex_path = os.path.join(dirname, tex_diffuse)
+                material.texture_path = tex_path
 
-                elif cmd == "f" and len(parts) >= 4:
-                    if current_submesh is None:
-                        # fallback submesh if no "g" was specified
-                        gname = "default"
-                        if gname not in self.submeshes:
-                            self.submeshes[gname] = ObjSubmesh(gname)
-                        current_submesh = self.submeshes[gname]
-                        current_submesh.material_name = current_mtl
+                # Load texture if loader is provided
+                if self.texture_loader and os.path.isfile(tex_path):
+                    material.texture_id = self.texture_loader(tex_path)
 
-                    verts = parts[1:]
-                    # fan triangulation for ngons
-                    for i in range(1, len(verts) - 1):
-                        idxs = [verts[0], verts[i], verts[i + 1]]
-                        tri = Triangle()
+            self.materials.append(material)
 
-                        for token in idxs:
-                            m = face_re.match(token)
-                            if not m:
-                                continue
-                            vi = int(m.group(1)) if m.group(1) else 0
-                            ti = int(m.group(2)) if m.group(2) else 0
-                            ni = int(m.group(3)) if m.group(3) else 0
-
-                            tri.pos.append(positions[vi] if 0 < vi < len(positions) else (0.0, 0.0, 0.0))
-                            tri.uv.append(texcoords[ti] if 0 < ti < len(texcoords) else (0.0, 0.0))
-                            tri.norm.append(normals[ni] if 0 < ni < len(normals) else (0.0, 1.0, 0.0))
-
-                        current_submesh.triangles.append(tri)
-
-                # ignore other commands
-
-    # --------------------------------------------------------
-    #  DRAW
-    # --------------------------------------------------------
-    def draw_submesh(self, name: str) -> None:
-        sub = self.submeshes.get(name)
-        if sub is None:
+    def _load_meshes(self) -> None:
+        """Extract meshes from the Assimp scene"""
+        if not self.scene or not hasattr(self.scene, 'meshes'):
             return
 
-        mat: Optional[ObjMaterial] = None
-        if sub.material_name:
-            mat = self.materials.get(sub.material_name)
+        for ai_mesh in self.scene.meshes:
+            mesh = AssimpMesh(name=str(ai_mesh.name) if hasattr(ai_mesh, 'name') else 'mesh')
 
-        # material / texture
-        if mat and mat.texture_id:
-            glEnable(GL_TEXTURE_2D)
-            glBindTexture(GL_TEXTURE_2D, mat.texture_id)
-            glColor4f(1.0, 1.0, 1.0, mat.d)
+            # Load vertices
+            if hasattr(ai_mesh, 'vertices') and ai_mesh.vertices is not None:
+                mesh.vertices = [tuple(v) for v in ai_mesh.vertices]
+
+            # Load normals
+            if hasattr(ai_mesh, 'normals') and ai_mesh.normals is not None:
+                mesh.normals = [tuple(n) for n in ai_mesh.normals]
+
+            # Load texture coordinates (UV)
+            if hasattr(ai_mesh, 'texturecoords') and ai_mesh.texturecoords is not None:
+                if len(ai_mesh.texturecoords) > 0 and ai_mesh.texturecoords[0] is not None:
+                    # Only use first UV channel, extract first 2 components (u, v)
+                    mesh.texcoords = [(uv[0], uv[1]) for uv in ai_mesh.texturecoords[0]]
+
+            # Load faces (indices)
+            if hasattr(ai_mesh, 'faces') and ai_mesh.faces is not None:
+                for face in ai_mesh.faces:
+                    mesh.indices.extend(face)
+
+            # Store material index
+            if hasattr(ai_mesh, 'materialindex'):
+                mesh.material_index = ai_mesh.materialindex
+
+            self.meshes.append(mesh)
+
+    def draw(self) -> None:
+        """Draw all meshes in the model"""
+        for mesh in self.meshes:
+            self.draw_mesh(mesh)
+
+    def draw_mesh(self, mesh: AssimpMesh) -> None:
+        """Draw a single mesh with its material"""
+        # Apply material
+        material = None
+        if mesh.material_index is not None and 0 <= mesh.material_index < len(self.materials):
+            material = self.materials[mesh.material_index]
+
+        if material:
+            # Apply texture if available
+            if material.texture_id:
+                glEnable(GL_TEXTURE_2D)
+                glBindTexture(GL_TEXTURE_2D, material.texture_id)
+                glColor4f(*material.diffuse)
+            else:
+                glDisable(GL_TEXTURE_2D)
+                glColor4f(*material.diffuse)
+
+            # Set material properties for lighting
+            glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, material.ambient)
+            glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, material.diffuse)
+            glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, material.specular)
+            glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, material.shininess)
         else:
             glDisable(GL_TEXTURE_2D)
-            if mat:
-                r, g, b = mat.Kd
-                glColor4f(r, g, b, mat.d)
-            else:
-                glColor4f(1.0, 1.0, 1.0, 1.0)
+            glColor4f(1.0, 1.0, 1.0, 1.0)
 
-        glBegin(GL_TRIANGLES)
-        for tri in sub.triangles:
-            for (pos, uv, norm) in zip(tri.pos, tri.uv, tri.norm):
-                glNormal3f(*norm)
-                glTexCoord2f(*uv)
-                glVertex3f(*pos)
-        glEnd()
+        # Draw triangles using indexed rendering
+        if mesh.indices:
+            glBegin(GL_TRIANGLES)
+            for idx in mesh.indices:
+                if idx < len(mesh.vertices):
+                    # Normal
+                    if idx < len(mesh.normals):
+                        glNormal3f(*mesh.normals[idx])
 
-        if mat and mat.texture_id:
+                    # Texture coordinate
+                    if idx < len(mesh.texcoords):
+                        glTexCoord2f(*mesh.texcoords[idx])
+
+                    # Vertex position
+                    glVertex3f(*mesh.vertices[idx])
+            glEnd()
+        else:
+            # Draw without indices (if no face data)
+            glBegin(GL_TRIANGLES)
+            for i in range(0, len(mesh.vertices), 3):
+                for j in range(3):
+                    idx = i + j
+                    if idx < len(mesh.vertices):
+                        if idx < len(mesh.normals):
+                            glNormal3f(*mesh.normals[idx])
+                        if idx < len(mesh.texcoords):
+                            glTexCoord2f(*mesh.texcoords[idx])
+                        glVertex3f(*mesh.vertices[idx])
+            glEnd()
+
+        # Cleanup
+        if material and material.texture_id:
             glBindTexture(GL_TEXTURE_2D, 0)
+
+    def __del__(self):
+        """Release the Assimp scene when the object is destroyed"""
+        if self.scene is not None:
+            try:
+                pyassimp.release(self.scene)
+            except:
+                pass
+
+
+def load_model(
+    path: str,
+    texture_loader: Optional[Callable[[str], int]] = None,
+) -> AssimpModel:
+    """
+    Convenience function to load a 3D model using Assimp.
+
+    Args:
+        path: Path to the model file (FBX, OBJ, DAE, GLTF, etc.)
+        texture_loader: Optional function to load textures, returns texture ID
+
+    Returns:
+        AssimpModel instance
+
+    Example:
+        model = load_model("assets/character.fbx")
+        # In render loop:
+        model.draw()
+    """
+    return AssimpModel(path, texture_loader=texture_loader)

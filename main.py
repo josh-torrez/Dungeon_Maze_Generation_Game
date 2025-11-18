@@ -13,11 +13,14 @@ from pygame.locals import *
 from OpenGL.GL import *
 from OpenGL.GLU import *
 
+# Import the assimp-based model loader
+from obj_loader import load_model, AssimpModel
+
 # ====================================================
 #   GLOBALS / SETTINGS
 # ====================================================
 
-DEBUG_DRAW_GRID = True   # toggle wire grid on/off
+DEBUG_DRAW_GRID = True
 
 
 # ====================================================
@@ -488,9 +491,6 @@ def draw_cube_at(x, y, z, sx, sy, sz):
 
 
 def draw_floor_quad(x, z, vx, vz, y=0.0):
-    """
-    Simple flat quad at height y, filling one grid cell (x,z).
-    """
     x0 = x * vx
     x1 = x0 + vx
     z0 = z * vz
@@ -830,7 +830,7 @@ def draw_dungeon_gl(dungeon: DungeonGeneratorGL):
 
     # ---------- 4) DOOR MARKERS ----------
     glDisable(GL_LIGHTING)
-    glColor3f(0.0, 0.8, 0.2)
+    glColor4f(0.0, 0.8, 0.2, 1)
     for room in dungeon.placed_rooms:
         for door in room.doors:
             base_x = door.gx * vx
@@ -935,7 +935,7 @@ def main():
     big_room = RoomPrefabGL(
         name="BigRoom",
         size_voxels=(6, 3, 6),
-        min_count=1,
+        min_count=2,
         max_count=3,
     )
 
@@ -943,7 +943,7 @@ def main():
         name="SmallRoom",
         size_voxels=(4, 3, 4),
         min_count=7,
-        max_count=10,
+        max_count=9,
     )
 
     corridor_prefab = RoomPrefabGL(
