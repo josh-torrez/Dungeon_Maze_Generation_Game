@@ -14,6 +14,9 @@ try:
 except ImportError:
     ASSIMP_AVAILABLE = False
     print("Warning: pyassimp not installed. Install with: pip install pyassimp")
+except Exception as e:
+    ASSIMP_AVAILABLE = False
+    print(f"Warning: Could not load assimp library: {e}")
 
 
 # ============================================================
@@ -82,14 +85,15 @@ class AssimpModel:
             raise FileNotFoundError(f"Model file not found: {path}")
 
         try:
-            # Load the scene
-            self.scene = assimp_load(path, processing=flags)
+            # Load the scene - assimp_load returns a context manager
+            with assimp_load(path, processing=flags) as scene:
+                self.scene = scene
 
-            # Load materials first
-            self._load_materials()
+                # Load materials first
+                self._load_materials()
 
-            # Then load meshes
-            self._load_meshes()
+                # Then load meshes
+                self._load_meshes()
 
         except Exception as e:
             raise RuntimeError(f"Failed to load model with Assimp: {e}")
@@ -244,12 +248,10 @@ class AssimpModel:
             glBindTexture(GL_TEXTURE_2D, 0)
 
     def __del__(self):
-        """Release the Assimp scene when the object is destroyed"""
-        if self.scene is not None:
-            try:
-                pyassimp.release(self.scene)
-            except:
-                pass
+        """Cleanup - scene is already released by context manager"""
+        # Scene is automatically released by the context manager in _load_model
+        # so we don't need to do anything here
+        pass
 
 
 def load_model(
