@@ -12,6 +12,7 @@ from pygame.locals import *
 
 from OpenGL.GL import *
 from OpenGL.GLU import *
+from PIL import Image
 
 # Import the assimp-based model loader
 from obj_loader import load_model, AssimpModel
@@ -20,7 +21,7 @@ from obj_loader import load_model, AssimpModel
 #   GLOBALS / SETTINGS
 # ====================================================
 
-DEBUG_DRAW_GRID = True
+DEBUG_DRAW_GRID = False  # Disabled for gameplay
 
 
 # ====================================================
@@ -63,6 +64,7 @@ class RoomPrefabGL:
     min_count: int = 0
     max_count: int = 3
     is_stair_room: bool = False
+    is_starting_room: bool = False  # Flag to mark the starting room
 
 
 @dataclass
@@ -275,20 +277,68 @@ class DungeonGeneratorGL:
         else:
             prefabs = list(self.room_prefabs)
 
-        # Min count
+        # Place starting room first (if one exists)
+        starting_prefab = None
         for pf in prefabs:
+            if pf.is_starting_room:
+                starting_prefab = pf
+                break
+
+        if starting_prefab:
+            # Place starting room in the center of the dungeon
+            if not self._try_place_starting_room(starting_prefab):
+                return False
+
+        # Min count (skip starting room if already placed)
+        for pf in prefabs:
+            if pf.is_starting_room and starting_prefab is not None:
+                continue  # Already placed
             for _ in range(pf.min_count):
                 if not self._try_place_random_room(pf):
                     return False
 
         # Up to max_count
         for pf in prefabs:
+            if pf.is_starting_room:
+                continue  # Already placed
             extra = max(0, pf.max_count - pf.min_count)
             for _ in range(extra):
                 if not self._try_place_random_room(pf):
                     break
 
         return len(self.placed_rooms) > 0
+
+    def _try_place_starting_room(self, prefab: RoomPrefabGL) -> bool:
+        """Place the starting room near the center of the dungeon."""
+        dx, dy, dz = self.dungeon_size
+        sx, sy, sz = prefab.size_voxels
+
+        if sx > dx or sy > dy or sz > dz:
+            return False
+
+        # Try to place near center first
+        center_x = (dx - sx) // 2
+        center_z = (dz - sz) // 2
+
+        # Try center position first
+        candidate = PlacedRoomGL(prefab, center_x, 0, center_z)
+        if not self._room_overlaps(candidate):
+            self._commit_room(candidate)
+            return True
+
+        # If center fails, try nearby positions
+        for offset_x in range(-3, 4):
+            for offset_z in range(-3, 4):
+                gx = center_x + offset_x
+                gz = center_z + offset_z
+                if 0 <= gx <= dx - sx and 0 <= gz <= dz - sz:
+                    candidate = PlacedRoomGL(prefab, gx, 0, gz)
+                    if not self._room_overlaps(candidate):
+                        self._commit_room(candidate)
+                        return True
+
+        # Fallback to random placement
+        return self._try_place_random_room(prefab)
 
     def _try_place_random_room(self, prefab: RoomPrefabGL, max_attempts: int = 50) -> bool:
         dx, dy, dz = self.dungeon_size
@@ -516,14 +566,7 @@ def draw_room_with_doors(room: PlacedRoomGL):
         if d.direction not in doors_by_dir:
             doors_by_dir[d.direction] = d
 
-    # ceiling
-    glBegin(GL_QUADS)
-    glNormal3f(0, -1, 0)
-    glVertex3f(0, sy, 0)
-    glVertex3f(0, sy, sz)
-    glVertex3f(sx, sy, sz)
-    glVertex3f(sx, sy, 0)
-    glEnd()
+    # No ceiling - removed for top-down isometric view
 
     door_height = min(sy, 1.8)
     door_width = 1.0
@@ -867,39 +910,338 @@ def draw_dungeon_gl(dungeon: DungeonGeneratorGL):
 
 
 # ====================================================
+#   TEXTURE / SPRITE LOADING
+# ====================================================
+
+def load_texture(image_path):
+    """Load a texture from an image file and return the OpenGL texture ID."""
+    try:
+        img = Image.open(image_path)
+        # Don't flip - we'll handle texture coordinates properly
+        img_data = img.convert("RGBA").tobytes()
+        width, height = img.size
+
+        texture_id = glGenTextures(1)
+        glBindTexture(GL_TEXTURE_2D, texture_id)
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img_data)
+
+        print(f"Loaded texture from {image_path}: {width}x{height}, ID={texture_id}")
+        return texture_id
+    except Exception as e:
+        print(f"Error loading texture {image_path}: {e}")
+        return None
+
+
+# ====================================================
+#   PLAYER CHARACTER (SPRITE-BASED)
+# ====================================================
+
+class Player:
+    """
+    Player character using sprite sheet for 8-directional rendering.
+    Sprite sheet layout (4x4 grid, 16 frames):
+    - Frames 0-7: UV map versions (top 2 rows)
+    - Frames 8-15: Rendered sprites (bottom 2 rows)
+
+    Directional mapping (frames 8-15, bottom 2 rows):
+    Row 3 (frames 8-11): facing player, SW, W, NW
+    Row 4 (frames 12-15): N, NE, E, SE
+    """
+
+    # Sprite frame indices for 8 directions
+    # Grid positions 1-8 (indices 0-7) are UV maps
+    # Grid positions 9-16 (indices 8-15) are RENDERED sprites - these are what we want!
+    SPRITE_FRAMES = {
+        'S': 8,   # Grid position 9 - South (facing camera/player)
+        'SW': 9,  # Grid position 10 - South-West
+        'W': 10,  # Grid position 11 - West
+        'NW': 11, # Grid position 12 - North-West
+        'N': 12,  # Grid position 13 - North
+        'NE': 13, # Grid position 14 - North-East
+        'E': 14,  # Grid position 15 - East
+        'SE': 15, # Grid position 16 - South-East
+    }
+
+    def __init__(self, x, y, z, sprite_texture_id, sprite_size=2.0):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.sprite_texture_id = sprite_texture_id
+        self.sprite_size = sprite_size
+        self.facing_direction = 'S'  # Default facing south
+
+    def get_sprite_frame_coords(self):
+        """
+        Get texture coordinates for the current sprite frame.
+        Sprite sheet is 1024x1024, divided into 4x4 grid (256x256 per sprite).
+        Frame indices 0-7 are UV maps (top 2 rows).
+        Frame indices 8-15 are rendered sprites (bottom 2 rows) - these are what we use!
+        """
+        frame_index = self.SPRITE_FRAMES.get(self.facing_direction, 8)
+
+        # Calculate row and column in the 4x4 grid (0-indexed)
+        row = frame_index // 4  # 0-3
+        col = frame_index % 4   # 0-3
+
+        # Each sprite is 1/4 of the texture (0.25 in texture coordinates)
+        u0 = col * 0.25
+        u1 = u0 + 0.25
+
+        # PIL has (0,0) at top-left, OpenGL has (0,0) at bottom-left
+        # So we need to flip v-coordinates
+        # For row 2 (frames 8-11): v goes from 0.25 to 0.5 in OpenGL space
+        # For row 3 (frames 12-15): v goes from 0.0 to 0.25 in OpenGL space
+        v0 = 1.0 - ((row + 1) * 0.25)  # Bottom edge of sprite
+        v1 = 1.0 - (row * 0.25)         # Top edge of sprite
+
+        return u0, v0, u1, v1
+
+    def update_facing_direction(self, move_x, move_z):
+        """
+        Update the player's facing direction based on movement direction.
+        """
+        if abs(move_x) < 0.001 and abs(move_z) < 0.001:
+            return  # No movement, keep current direction
+
+        # Calculate angle from movement vector
+        angle = math.degrees(math.atan2(move_x, -move_z))
+        if angle < 0:
+            angle += 360
+
+        # Determine facing direction based on 8 cardinal/ordinal directions
+        if 337.5 <= angle or angle < 22.5:
+            self.facing_direction = 'N'
+        elif 22.5 <= angle < 67.5:
+            self.facing_direction = 'NE'
+        elif 67.5 <= angle < 112.5:
+            self.facing_direction = 'E'
+        elif 112.5 <= angle < 157.5:
+            self.facing_direction = 'SE'
+        elif 157.5 <= angle < 202.5:
+            self.facing_direction = 'S'
+        elif 202.5 <= angle < 247.5:
+            self.facing_direction = 'SW'
+        elif 247.5 <= angle < 292.5:
+            self.facing_direction = 'W'
+        elif 292.5 <= angle < 337.5:
+            self.facing_direction = 'NW'
+
+    def move(self, dx, dz, dungeon):
+        """
+        Move the player with collision detection against dungeon walls.
+        """
+        # Try to move in X direction
+        new_x = self.x + dx
+        if not self.check_collision(new_x, self.z, dungeon):
+            self.x = new_x
+
+        # Try to move in Z direction
+        new_z = self.z + dz
+        if not self.check_collision(self.x, new_z, dungeon):
+            self.z = new_z
+
+        # Update facing direction based on movement
+        self.update_facing_direction(dx, dz)
+
+    def check_collision(self, wx, wz, dungeon):
+        """
+        Check if world position (wx, wz) collides with dungeon walls.
+        Returns True if there's a collision, False if position is valid.
+        """
+        vx, vy, vz = dungeon.voxel_scale
+        dx, dy, dz = dungeon.dungeon_size
+
+        # Convert world coordinates to grid coordinates
+        grid_x = int(wx / vx)
+        grid_z = int(wz / vz)
+        grid_y = 0  # Player is always on ground floor
+
+        # Check bounds
+        if grid_x < 0 or grid_x >= dx or grid_z < 0 or grid_z >= dz:
+            return True
+
+        # Check if position is in a room or corridor (valid areas)
+        cell = dungeon.grid[grid_y][grid_z][grid_x]
+        if cell is None:
+            return True  # Collision with empty space (wall)
+
+        return False  # No collision (in room or corridor)
+
+    def render(self, camera):
+        """
+        Render the player as a billboard sprite for isometric view.
+        The sprite stands upright and faces the camera.
+        """
+        if self.sprite_texture_id is None:
+            # Draw a colored cube as fallback if no texture
+            self._draw_fallback_cube()
+            return
+
+        glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT)
+        glDisable(GL_LIGHTING)
+        glEnable(GL_TEXTURE_2D)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+        # Disable depth write for sprite (helps with transparency sorting)
+        glDepthMask(GL_FALSE)
+
+        glBindTexture(GL_TEXTURE_2D, self.sprite_texture_id)
+        glColor4f(1.0, 1.0, 1.0, 1.0)
+
+        # Get texture coordinates for current sprite frame
+        u0, v0, u1, v1 = self.get_sprite_frame_coords()
+
+        glPushMatrix()
+
+        # Position sprite at player location, bottom of sprite on the ground
+        glTranslatef(self.x, self.y, self.z)
+
+        # Billboard: counter-rotate the camera's yaw so sprite faces camera
+        # Use negative yaw to undo camera rotation
+        glRotatef(-camera.yaw, 0, 1, 0)
+
+        # Draw quad with sprite texture - sprite stands upright from ground
+        half_width = self.sprite_size / 2
+        height = self.sprite_size
+
+        glBegin(GL_QUADS)
+        glTexCoord2f(u0, v0); glVertex3f(-half_width, 0, 0)       # bottom-left
+        glTexCoord2f(u1, v0); glVertex3f(half_width, 0, 0)        # bottom-right
+        glTexCoord2f(u1, v1); glVertex3f(half_width, height, 0)   # top-right
+        glTexCoord2f(u0, v1); glVertex3f(-half_width, height, 0)  # top-left
+        glEnd()
+
+        glPopMatrix()
+
+        glDepthMask(GL_TRUE)
+        glPopAttrib()
+
+    def _draw_fallback_cube(self):
+        """Draw a simple colored cube if texture is missing."""
+        glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT)
+        glDisable(GL_TEXTURE_2D)
+        glEnable(GL_LIGHTING)
+        glColor3f(0.2, 0.8, 0.2)  # Green cube
+
+        glPushMatrix()
+        glTranslatef(self.x, self.y, self.z)
+
+        # Draw a simple cube
+        size = self.sprite_size / 2
+        glBegin(GL_QUADS)
+        # Top
+        glNormal3f(0, 1, 0)
+        glVertex3f(-size, size * 2, -size)
+        glVertex3f(size, size * 2, -size)
+        glVertex3f(size, size * 2, size)
+        glVertex3f(-size, size * 2, size)
+        # Bottom
+        glNormal3f(0, -1, 0)
+        glVertex3f(-size, 0, -size)
+        glVertex3f(-size, 0, size)
+        glVertex3f(size, 0, size)
+        glVertex3f(size, 0, -size)
+        # Front
+        glNormal3f(0, 0, 1)
+        glVertex3f(-size, 0, size)
+        glVertex3f(-size, size * 2, size)
+        glVertex3f(size, size * 2, size)
+        glVertex3f(size, 0, size)
+        # Back
+        glNormal3f(0, 0, -1)
+        glVertex3f(-size, 0, -size)
+        glVertex3f(size, 0, -size)
+        glVertex3f(size, size * 2, -size)
+        glVertex3f(-size, size * 2, -size)
+        # Right
+        glNormal3f(1, 0, 0)
+        glVertex3f(size, 0, -size)
+        glVertex3f(size, 0, size)
+        glVertex3f(size, size * 2, size)
+        glVertex3f(size, size * 2, -size)
+        # Left
+        glNormal3f(-1, 0, 0)
+        glVertex3f(-size, 0, -size)
+        glVertex3f(-size, size * 2, -size)
+        glVertex3f(-size, size * 2, size)
+        glVertex3f(-size, 0, size)
+        glEnd()
+
+        glPopMatrix()
+        glPopAttrib()
+
+
+# ====================================================
 #   CAMERA + OPENGL INIT
 # ====================================================
 
 class Camera:
-    def __init__(self, x=0.0, y=5.0, z=15.0):
-        self.x = x
-        self.y = y
-        self.z = z
-        self.yaw = 0.0
-        self.pitch = -20.0
+    """
+    Isometric camera for Diablo-like top-down view.
+
+    Classic isometric uses:
+    - 45° yaw rotation (diamond-shaped tiles)
+    - ~35.264° pitch (arctan(1/sqrt(2)) - true isometric angle)
+
+    For a more Diablo 2-like view, we use ~60° pitch for a steeper top-down angle.
+    """
+
+    # Isometric angle constants
+    ISOMETRIC_YAW = -45.0     # 45° rotation for diamond tiles (negative to fix orientation)
+    ISOMETRIC_PITCH = 60.0    # Steep top-down angle (positive = looking down from above)
+
+    def __init__(self, x=0.0, y=50.0, z=0.0):
+        # Target position (what the camera looks at - usually player position)
+        self.target_x = x
+        self.target_y = 0.0
+        self.target_z = z
+
+        # Fixed isometric angles
+        self.yaw = self.ISOMETRIC_YAW
+        self.pitch = self.ISOMETRIC_PITCH
+
+        # Camera height offset for orthographic view
+        self.height_offset = y
 
     def apply_view(self):
+        """Apply the isometric camera transformation."""
+        # First rotate to get isometric angle
         glRotatef(self.pitch, 1, 0, 0)
         glRotatef(self.yaw, 0, 1, 0)
-        glTranslatef(-self.x, -self.y, -self.z)
+        # Then translate to center on target
+        glTranslatef(-self.target_x, -self.height_offset, -self.target_z)
 
-    def move_local(self, fwd, right, up):
-        yaw_rad = math.radians(self.yaw)
-        fx = math.sin(yaw_rad)
-        fz = -math.cos(yaw_rad)
-        rx = math.cos(yaw_rad)
-        rz = math.sin(yaw_rad)
-
-        self.x += fx * fwd + rx * right
-        self.z += fz * fwd + rz * right
-        self.y += up
+    def follow_target(self, x, y, z):
+        """Update camera to follow a target position (e.g., player)."""
+        self.target_x = x
+        self.target_y = y
+        self.target_z = z
 
 
-def init_opengl(width, height):
+def init_opengl(width, height, zoom=20.0):
+    """
+    Initialize OpenGL with orthographic projection for Diablo-like isometric view.
+
+    Args:
+        width: Screen width
+        height: Screen height
+        zoom: Orthographic zoom level (smaller = more zoomed in)
+    """
     glViewport(0, 0, width, height)
     glMatrixMode(GL_PROJECTION)
     glLoadIdentity()
-    gluPerspective(70.0, width / float(height), 0.1, 1000.0)
+
+    # Orthographic projection for Diablo-like view
+    aspect = width / float(height)
+    glOrtho(-zoom * aspect, zoom * aspect, -zoom, zoom, -100.0, 500.0)
+
     glMatrixMode(GL_MODELVIEW)
     glLoadIdentity()
 
@@ -908,9 +1250,9 @@ def init_opengl(width, height):
 
     glEnable(GL_LIGHTING)
     glEnable(GL_LIGHT0)
-    glLightfv(GL_LIGHT0, GL_POSITION, (0.0, 20.0, 0.0, 1.0))
+    glLightfv(GL_LIGHT0, GL_POSITION, (0.5, 1.0, 0.3, 0.0))  # Directional light from above-front
     glLightfv(GL_LIGHT0, GL_DIFFUSE, (1.0, 1.0, 1.0, 1.0))
-    glLightfv(GL_LIGHT0, GL_AMBIENT, (0.2, 0.2, 0.2, 1.0))
+    glLightfv(GL_LIGHT0, GL_AMBIENT, (0.5, 0.5, 0.5, 1.0))
 
     glEnable(GL_COLOR_MATERIAL)
     glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE)
@@ -932,6 +1274,15 @@ def main():
     init_opengl(*screen_size)
 
     # --- define room prefabs ---
+    # Starting room - player always spawns here
+    starting_room = RoomPrefabGL(
+        name="StartingRoom",
+        size_voxels=(8, 3, 8),
+        min_count=1,
+        max_count=1,
+        is_starting_room=True,
+    )
+
     big_room = RoomPrefabGL(
         name="BigRoom",
         size_voxels=(6, 3, 6),
@@ -954,7 +1305,7 @@ def main():
     dungeon = DungeonGeneratorGL(
         dungeon_size=(40, 3, 40),
         voxel_scale=(2.0, 2.0, 2.0),
-        room_prefabs=[big_room, small_room],
+        room_prefabs=[starting_room, big_room, small_room],
         corridor_prefab=corridor_prefab,
         max_retries=5,
     )
@@ -964,12 +1315,56 @@ def main():
     else:
         print("Dungeon generated with", len(dungeon.placed_rooms), "rooms")
 
-    camera = Camera(x=20.0, y=8.0, z=40.0)
+    # Load player sprite texture
+    import os
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    sprite_path = os.path.join(script_dir, "Assets", "enemy.png")
+    player_texture = load_texture(sprite_path)
+
+    # Create player at center of first big room
+    spawn_room = None
+    for room in dungeon.placed_rooms:
+        if room.prefab.name == "BigRoom":
+            spawn_room = room
+            break
+
+    if spawn_room:
+        room_center_x, room_center_y, room_center_z = spawn_room.world_position(dungeon.voxel_scale)
+        sx, sy, sz = spawn_room.prefab.size_voxels
+        vx, vy, vz = dungeon.voxel_scale
+        player_x = room_center_x + (sx * vx) / 2
+        player_y = room_center_y + vy * 0.1  # Slightly above floor
+        player_z = room_center_z + (sz * vz) / 2
+        print(f"Player spawned in first big room at ({player_x:.1f}, {player_y:.1f}, {player_z:.1f})")
+    else:
+        # Fallback to first room if no big room found
+        if dungeon.placed_rooms:
+            first_room = dungeon.placed_rooms[0]
+            room_center_x, room_center_y, room_center_z = first_room.world_position(dungeon.voxel_scale)
+            sx, sy, sz = first_room.prefab.size_voxels
+            vx, vy, vz = dungeon.voxel_scale
+            player_x = room_center_x + (sx * vx) / 2
+            player_y = room_center_y + vy * 0.1
+            player_z = room_center_z + (sz * vz) / 2
+            print(f"Player spawned in first available room at ({player_x:.1f}, {player_y:.1f}, {player_z:.1f})")
+        else:
+            player_x, player_y, player_z = 20.0, 0.2, 20.0
+            print("Warning: No rooms generated, using default spawn position")
+
+    # Player sprite scaled for isometric view (larger for orthographic projection)
+    player = Player(player_x, player_y, player_z, player_texture, sprite_size=4.0)
+
+    # Isometric camera setup - follows player with fixed angle
+    camera = Camera(x=player_x, y=30.0, z=player_z)
+
     clock = pygame.time.Clock()
     running = True
 
-    mouse_sens = 0.1
-    move_speed = 10.0
+    move_speed = 8.0  # Player movement speed
+
+    # Show mouse cursor since we don't need mouse look
+    pygame.mouse.set_visible(True)
+    pygame.event.set_grab(False)
 
     while running:
         dt = clock.tick(60) / 1000.0
@@ -978,41 +1373,46 @@ def main():
                 running = False
             if event.type == KEYDOWN and event.key == K_ESCAPE:
                 running = False
-            if event.type == KEYDOWN and event.key == K_g:
-                # toggle debug grid at runtime if you want
-                global DEBUG_DRAW_GRID
-                DEBUG_DRAW_GRID = not DEBUG_DRAW_GRID
 
-        mx, my = pygame.mouse.get_rel()
-        camera.yaw += mx * mouse_sens
-        camera.pitch += my * mouse_sens
-        camera.pitch = max(-89.0, min(89.0, camera.pitch))
-
+        # Keyboard movement - isometric controls
+        # W/S move along the isometric "up/down" axis
+        # A/D move along the isometric "left/right" axis
         keys = pygame.key.get_pressed()
-        fwd = right = up = 0.0
+
+        # For isometric view with 45° rotation, we need to transform input
+        # W = move "up" on screen = -X, -Z in world space
+        # S = move "down" on screen = +X, +Z in world space
+        # A = move "left" on screen = -X, +Z in world space
+        # D = move "right" on screen = +X, -Z in world space
+        move_x = 0.0
+        move_z = 0.0
 
         if keys[K_w]:
-            fwd += 1.0
+            move_x -= 1.0
+            move_z -= 1.0
         if keys[K_s]:
-            fwd -= 1.0
+            move_x += 1.0
+            move_z += 1.0
         if keys[K_a]:
-            right -= 1.0
+            move_x -= 1.0
+            move_z += 1.0
         if keys[K_d]:
-            right += 1.0
-        if keys[K_SPACE]:
-            up += 1.0
-        if keys[K_LCTRL]:
-            up -= 1.0
+            move_x += 1.0
+            move_z -= 1.0
 
-        if fwd or right or up:
-            length = math.sqrt(fwd * fwd + right * right + up * up)
+        # Normalize movement vector
+        if move_x or move_z:
+            length = math.sqrt(move_x * move_x + move_z * move_z)
             if length > 0:
-                fwd /= length
-                right /= length
-                up /= length
-            camera.move_local(fwd * move_speed * dt,
-                              right * move_speed * dt,
-                              up * move_speed * dt)
+                move_x /= length
+                move_z /= length
+
+            dx = move_x * move_speed * dt
+            dz = move_z * move_speed * dt
+            player.move(dx, dz, dungeon)
+
+        # Camera follows player
+        camera.follow_target(player.x, player.y, player.z)
 
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         glLoadIdentity()
@@ -1021,6 +1421,9 @@ def main():
         glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE, (0.9, 0.9, 0.9, 1.0))
 
         draw_dungeon_gl(dungeon)
+
+        # Render player sprite
+        player.render(camera)
 
         pygame.display.flip()
 
