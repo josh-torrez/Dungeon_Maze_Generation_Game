@@ -7,9 +7,9 @@ from classic_dungeon import ClassicDungeon, TileType
 
 
 def build_voxel_dungeon_from_classic(
-        classic: ClassicDungeon,
-        height: int,
-        voxel_scale: tuple[float, float, float],
+    classic: ClassicDungeon,
+    height: int,
+    voxel_scale: tuple[float, float, float],
 ) -> list[list[list[Any]]]:
     """
     Convert a ClassicDungeon (2D tile map) into a 3D voxel grid:
@@ -17,7 +17,7 @@ def build_voxel_dungeon_from_classic(
         grid[y][z][x]
 
     where each cell in layer y=0 contains one of:
-        "FLOOR", "WALL", "DOOR", "STAIRS", or None
+        "FLOOR", "WALL", "DOOR", "STAIRS", "PILLAR", or None
 
     Higher layers (y > 0) are initialized to None for now.
     """
@@ -29,7 +29,7 @@ def build_voxel_dungeon_from_classic(
         for _ in range(height)
     ]
 
-    # Fill y = 0 layer from classic.classes[x][y]
+    # Fill y = 0 layer from classic.classes[x][z]
     for x in range(width):
         for z in range(depth):
             tile_type = classic.classes[x][z]
@@ -45,5 +45,7 @@ def build_voxel_dungeon_from_classic(
                 grid[0][z][x] = "DOOR"
             elif tile_type in (TileType.STAIRS_UP, TileType.STAIRS_DOWN):
                 grid[0][z][x] = "STAIRS"
+            elif tile_type == TileType.PILLAR:
+                grid[0][z][x] = "PILLAR"
 
     return grid

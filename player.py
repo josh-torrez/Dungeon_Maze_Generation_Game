@@ -326,3 +326,108 @@ class Player:
 
         glPopMatrix()
         glPopAttrib()
+
+    # ------------------------------
+    #   2D ISOMETRIC RENDER (DIABLO STYLE)
+    # ------------------------------
+
+    def render_iso_2d(self, view, dungeon, screen_w: int, screen_h: int) -> None:
+        """
+        Diablo-style 2D isometric rendering.
+
+        - Uses the same tile-space center as draw_dungeon_iso_2d (ViewState).
+        - Converts player world (x, z) to tile coords, then to screen (sx, sy).
+        - Draws a screen-aligned sprite with bottom-center anchored on the tile.
+        """
+        # If we don't have a sprite texture yet, just bail (or call _draw_fallback_cube())
+        if self.sprite_texture_id is None:
+            # Optional: comment this line in if you want a simple 2D debug marker
+            # self._draw_fallback_cube()
+            return
+
+        vx, vy, vz = dungeon.voxel_scale
+        center_tx = float(view.tile_x)
+        center_tz = float(view.tile_y)
+
+        # Player's tile coordinates (fractional is fine)
+        tx = self.x / vx
+        tz = self.z / vz
+
+        # Screen center in pixels
+        center_sx = screen_w // 2
+        center_sy = screen_h // 2
+
+        # Same tile footprint as draw_dungeon_iso_2d
+        tile_w = 128
+        tile_h = 64
+        half_w = tile_w // 2
+        half_h = tile_h // 2
+
+        # Offset from camera center in tile space
+        dx = tx - center_tx
+        dz = tz - center_tz
+
+        # Isometric mapping to screen space
+        sx = center_sx + (dx - dz) * half_w
+        sy = center_sy + (dx + dz) * half_h
+
+        # Sprite size on screen (in pixels)
+        # Roughly one tile wide, ~3 tiles tall → Diablo-ish proportions.
+        sprite_w = tile_w * 0.8
+        sprite_h = tile_h * 3.0
+
+        # Anchor bottom-center of sprite on (sx, sy)
+        left   = sx - sprite_w / 2.0
+        right  = sx + sprite_w / 2.0
+        bottom = sy
+        top    = sy - sprite_h
+
+        # UVs from the 8-direction animation atlas
+        u0, v0, u1, v1 = self.sprite_loader.get_current_uv()
+
+        # 2D orthographic, no depth
+        glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT)
+
+        glDisable(GL_LIGHTING)
+        glDisable(GL_DEPTH_TEST)
+        glEnable(GL_TEXTURE_2D)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(GL_FALSE)
+
+        # Set up pixel-space orthographic projection
+        glMatrixMode(GL_PROJECTION)
+        glPushMatrix()
+        glLoadIdentity()
+        glOrtho(0, screen_w, screen_h, 0, -1, 1)
+
+        glMatrixMode(GL_MODELVIEW)
+        glPushMatrix()
+        glLoadIdentity()
+
+        glBindTexture(GL_TEXTURE_2D, self.sprite_texture_id)
+        glColor4f(1.0, 1.0, 1.0, 1.0)
+
+        # Draw sprite quad (top-left origin in screen space)
+        glBegin(GL_QUADS)
+        # top-left
+        glTexCoord2f(u0, v0)
+        glVertex2f(left, top)
+        # top-right
+        glTexCoord2f(u1, v0)
+        glVertex2f(right, top)
+        # bottom-right
+        glTexCoord2f(u1, v1)
+        glVertex2f(right, bottom)
+        # bottom-left
+        glTexCoord2f(u0, v1)
+        glVertex2f(left, bottom)
+        glEnd()
+
+        # Restore matrices and GL state
+        glPopMatrix()  # MODELVIEW
+        glMatrixMode(GL_PROJECTION)
+        glPopMatrix()
+        glMatrixMode(GL_MODELVIEW)
+
+        glPopAttrib()
