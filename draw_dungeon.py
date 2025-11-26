@@ -28,19 +28,6 @@ def _is_west_edge(grid, x: int, z: int, width: int, depth: int) -> bool:
         return False
     return not _floor_at(grid, x - 1, z, width, depth)
 
-def _is_south_edge(grid, x: int, z: int, width: int, depth: int) -> bool:
-    """Floor here, NO floor directly south."""
-    if not _floor_at(grid, x, z, width, depth):
-        return False
-    return not _floor_at(grid, x, z + 1, width, depth)
-
-
-def _is_east_edge(grid, x: int, z: int, width: int, depth: int) -> bool:
-    """Floor here, NO floor directly east."""
-    if not _floor_at(grid, x, z, width, depth):
-        return False
-    return not _floor_at(grid, x + 1, z, width, depth)
-
 # ------------------------------------------------------------
 # Main draw
 # ------------------------------------------------------------

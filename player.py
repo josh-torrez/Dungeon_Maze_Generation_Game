@@ -97,8 +97,7 @@ class SpriteLoader:
 @dataclass
 class Player:
     """
-    Simple player character with optional sprite atlas.
-    If sprite_texture_id is None, we draw a green cube as a fallback.
+    Simple player character with sprite atlas for 2D isometric rendering.
     """
 
     x: float
@@ -210,124 +209,6 @@ class Player:
         return False
 
     # ------------------------------
-    #   Rendering
-    # ------------------------------
-
-    def render(self) -> None:
-        """
-        Render the player:
-
-        - If sprite_texture_id is None → draw a green cube above the floor.
-        - Else → draw a textured vertical quad (not perfect billboard yet, but visible).
-        """
-        if self.sprite_texture_id is None:
-            self._draw_fallback_cube()
-            return
-
-        glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT)
-        glDisable(GL_LIGHTING)
-        glEnable(GL_TEXTURE_2D)
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-
-        glDepthMask(GL_TRUE)  # write to depth buffer (we render after the floor)
-
-        glBindTexture(GL_TEXTURE_2D, self.sprite_texture_id)
-        glColor4f(1.0, 1.0, 1.0, 1.0)
-
-        u0, v0, u1, v1 = self.sprite_loader.get_current_uv()
-
-        glPushMatrix()
-        glTranslatef(self.x, self.y, self.z)
-
-        # Simple upright quad facing +Z in local space
-        half_w = self.sprite_size * 0.5
-        height = self.sprite_size
-
-        glBegin(GL_QUADS)
-        # Bottom-left
-        glTexCoord2f(u0, v1)
-        glVertex3f(-half_w, 0.0, 0.0)
-        # Bottom-right
-        glTexCoord2f(u1, v1)
-        glVertex3f(half_w, 0.0, 0.0)
-        # Top-right
-        glTexCoord2f(u1, v0)
-        glVertex3f(half_w, height * 2.0, 0.0)
-        # Top-left
-        glTexCoord2f(u0, v0)
-        glVertex3f(-half_w, height * 2.0, 0.0)
-        glEnd()
-
-        glPopMatrix()
-        glPopAttrib()
-
-    def _draw_fallback_cube(self) -> None:
-        """
-        Draw a simple colored cube clearly ABOVE the floor.
-        """
-        glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT)
-        glDisable(GL_TEXTURE_2D)
-        glEnable(GL_LIGHTING)
-        glDepthMask(GL_TRUE)
-
-        glColor3f(0.2, 0.8, 0.2)  # bright green
-
-        glPushMatrix()
-
-        # Center cube around (x, y) so it clearly floats above y=0 floor.
-        glTranslatef(self.x, self.y, self.z)
-
-        size = self.sprite_size * 0.5  # half-size in world units
-
-        glBegin(GL_QUADS)
-        # Top
-        glNormal3f(0, 1, 0)
-        glVertex3f(-size, size, -size)
-        glVertex3f( size, size, -size)
-        glVertex3f( size, size,  size)
-        glVertex3f(-size, size,  size)
-
-        # Bottom
-        glNormal3f(0, -1, 0)
-        glVertex3f(-size, -size, -size)
-        glVertex3f( size, -size, -size)
-        glVertex3f( size, -size,  size)
-        glVertex3f(-size, -size,  size)
-
-        # Front (+Z)
-        glNormal3f(0, 0, 1)
-        glVertex3f(-size, -size, size)
-        glVertex3f( size, -size, size)
-        glVertex3f( size,  size, size)
-        glVertex3f(-size,  size, size)
-
-        # Back (-Z)
-        glNormal3f(0, 0, -1)
-        glVertex3f(-size, -size, -size)
-        glVertex3f( size, -size, -size)
-        glVertex3f( size,  size, -size)
-        glVertex3f(-size,  size, -size)
-
-        # Right (+X)
-        glNormal3f(1, 0, 0)
-        glVertex3f(size, -size, -size)
-        glVertex3f(size, -size,  size)
-        glVertex3f(size,  size,  size)
-        glVertex3f(size,  size, -size)
-
-        # Left (-X)
-        glNormal3f(-1, 0, 0)
-        glVertex3f(-size, -size, -size)
-        glVertex3f(-size,  size, -size)
-        glVertex3f(-size,  size,  size)
-        glVertex3f(-size, -size,  size)
-        glEnd()
-
-        glPopMatrix()
-        glPopAttrib()
-
-    # ------------------------------
     #   2D ISOMETRIC RENDER (DIABLO STYLE)
     # ------------------------------
 
@@ -339,10 +220,7 @@ class Player:
         - Converts player world (x, z) to tile coords, then to screen (sx, sy).
         - Draws a screen-aligned sprite with bottom-center anchored on the tile.
         """
-        # If we don't have a sprite texture yet, just bail (or call _draw_fallback_cube())
         if self.sprite_texture_id is None:
-            # Optional: comment this line in if you want a simple 2D debug marker
-            # self._draw_fallback_cube()
             return
 
         vx, vy, vz = dungeon.voxel_scale
