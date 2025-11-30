@@ -19,6 +19,12 @@ class TileType(Enum):
     STAIRS_DOWN = auto()
     PILLAR = auto()  # pillar tile for boss rooms
 
+# Shared tile IDs (exported for adapter/draw logic)
+DOOR_RIGHT_ID = 3   # north-band door (corridor vertical)
+DOOR_LEFT_ID = 6    # west-band door (corridor horizontal)
+WALL_RIGHT_ID = 7   # oriented wall (north-band, rendered like door_right)
+WALL_LEFT_ID = 8    # oriented wall (west-band, rendered like door_left)
+
 
 @dataclass
 class ClassicDungeon:
@@ -37,7 +43,10 @@ def classify_tile(tile_id: int) -> TileType:
       0 = solid / void
       1 = floor
       2 = wall
-      3 = door
+      3 = door (right-facing / north-band)
+      6 = door (left-facing / west-band)
+      7 = oriented wall (north-band)
+      8 = oriented wall (west-band)
       4 = stairs
       5 = pillar
     """
@@ -49,6 +58,12 @@ def classify_tile(tile_id: int) -> TileType:
         return TileType.WALL
     if tile_id == 3:
         return TileType.DOOR
+    if tile_id == 6:
+        return TileType.DOOR
+    if tile_id == 7:
+        return TileType.WALL
+    if tile_id == 8:
+        return TileType.WALL
     if tile_id == 4:
         return TileType.STAIRS_UP
     if tile_id == 5:
@@ -84,7 +99,6 @@ def generate_classic_level(
     # Tile IDs
     FLOOR_ID = 1
     WALL_ID = 2
-    DOOR_ID = 3
     STAIRS_ID = 4
     PILLAR_ID = 5
 
@@ -326,6 +340,120 @@ def generate_classic_level(
             rooms.append(boss_room)
             # No extra corridor needed, it's embedded as a boss area inside that room.
 
+    # ----- Remove room padding before walls/doors -----
+
+    def fill_single_tile_voids() -> None:
+        """Fill 1-tile-wide gaps sandwiched between rooms/corridors."""
+        passable = {FLOOR_ID, DOOR_RIGHT_ID, DOOR_LEFT_ID, STAIRS_ID, PILLAR_ID}
+        changed = True
+        while changed:
+            changed = False
+            for x in range(1, width - 1):
+                for y in range(1, height - 1):
+                    if tiles[x][y] != 0:
+                        continue
+                    horizontal = tiles[x - 1][y] in passable and tiles[x + 1][y] in passable
+                    vertical = tiles[x][y - 1] in passable and tiles[x][y + 1] in passable
+                    if horizontal or vertical:
+                        tiles[x][y] = FLOOR_ID
+                        changed = True
+
+    fill_single_tile_voids()
+
+    def fill_small_gaps(max_len: int = 2) -> None:
+        """Fill narrow void runs (<= max_len) that sit between passable tiles."""
+        passable = {FLOOR_ID, DOOR_RIGHT_ID, DOOR_LEFT_ID, STAIRS_ID, PILLAR_ID}
+
+        # Horizontal runs
+        for y in range(1, height - 1):
+            x = 1
+            while x < width - 1:
+                if tiles[x][y] != 0:
+                    x += 1
+                    continue
+                start = x
+                while x < width - 1 and tiles[x][y] == 0:
+                    x += 1
+                end = x - 1
+                length = end - start + 1
+                left_pass = tiles[start - 1][y] in passable
+                right_pass = tiles[end + 1][y] in passable
+                if length <= max_len and left_pass and right_pass:
+                    for xx in range(start, end + 1):
+                        tiles[xx][y] = FLOOR_ID
+
+        # Vertical runs
+        for x in range(1, width - 1):
+            y = 1
+            while y < height - 1:
+                if tiles[x][y] != 0:
+                    y += 1
+                    continue
+                start = y
+                while y < height - 1 and tiles[x][y] == 0:
+                    y += 1
+                end = y - 1
+                length = end - start + 1
+                top_pass = tiles[x][start - 1] in passable
+                bot_pass = tiles[x][end + 1] in passable
+                if length <= max_len and top_pass and bot_pass:
+                    for yy in range(start, end + 1):
+                        tiles[x][yy] = FLOOR_ID
+
+    fill_small_gaps(max_len=2)
+
+    def add_shared_walls_with_doors() -> None:
+        """
+        If two rooms end up touching after padding removal, convert the shared
+        1-tile strip into walls and add a doorway (1-5 tiles wide) centered
+        along the overlap so the rooms stay sectioned off but still connect.
+        """
+
+        def carve_vertical_strip(seam_x: int, y0: int, y1: int) -> None:
+            start_y = max(0, y0)
+            end_y = min(height, y1)
+            length = end_y - start_y
+            if length <= 0:
+                return
+            for y in range(start_y, end_y):
+                tiles[seam_x][y] = WALL_ID
+            # keep walls on both ends when span allows
+            door_len = min(5, max(1, length - 2))
+            door_start = start_y + (length - door_len) // 2
+            for y in range(door_start, door_start + door_len):
+                tiles[seam_x][y] = DOOR_LEFT_ID
+
+        def carve_horizontal_strip(seam_y: int, x0: int, x1: int) -> None:
+            start_x = max(0, x0)
+            end_x = min(width, x1)
+            length = end_x - start_x
+            if length <= 0:
+                return
+            for x in range(start_x, end_x):
+                tiles[x][seam_y] = WALL_ID
+            door_len = min(5, max(1, length - 2))
+            door_start = start_x + (length - door_len) // 2
+            for x in range(door_start, door_start + door_len):
+                tiles[x][seam_y] = DOOR_RIGHT_ID
+
+        for i, room_a in enumerate(rooms):
+            for room_b in rooms[i + 1:]:
+                # Vertical seam (rooms touching horizontally with 1-tile gap that was filled)
+                if room_a.x + room_a.w == room_b.x - 1 or room_b.x + room_b.w == room_a.x - 1:
+                    seam_x = room_a.x + room_a.w if room_a.x < room_b.x else room_b.x + room_b.w
+                    overlap_y0 = max(room_a.y, room_b.y)
+                    overlap_y1 = min(room_a.y + room_a.h, room_b.y + room_b.h)
+                    carve_vertical_strip(seam_x, overlap_y0, overlap_y1)
+
+                # Horizontal seam (rooms touching vertically)
+                if room_a.y + room_a.h == room_b.y - 1 or room_b.y + room_b.h == room_a.y - 1:
+                    seam_y = room_a.y + room_a.h if room_a.y < room_b.y else room_b.y + room_b.h
+                    overlap_x0 = max(room_a.x, room_b.x)
+                    overlap_x1 = min(room_a.x + room_a.w, room_b.x + room_b.w)
+                    carve_horizontal_strip(seam_y, overlap_x0, overlap_x1)
+
+    add_shared_walls_with_doors()
+
     # ----- Auto walls around floors -----
 
     def is_floor(x: int, y: int) -> bool:
@@ -355,7 +483,7 @@ def generate_classic_level(
         return in_bounds(x, y) and tiles[x][y] == FLOOR_ID
 
     def is_wall_xy(x: int, y: int) -> bool:
-        return in_bounds(x, y) and tiles[x][y] == WALL_ID
+        return in_bounds(x, y) and tiles[x][y] in (WALL_ID, WALL_LEFT_ID, WALL_RIGHT_ID)
 
         # Mark candidate doorway tiles
 
@@ -398,7 +526,7 @@ def generate_classic_level(
             end = y - 1
             mid = (start + end) // 2
             if tiles[x][mid] == FLOOR_ID:
-                tiles[x][mid] = DOOR_ID
+                tiles[x][mid] = DOOR_RIGHT_ID
 
     # Collapse horizontal runs into a single door each
     for y in range(1, height - 1):
@@ -414,7 +542,56 @@ def generate_classic_level(
             mid = (start + end) // 2
             # Don't overwrite a vertical door if one is already there
             if tiles[mid][y] == FLOOR_ID:
-                tiles[mid][y] = DOOR_ID
+                tiles[mid][y] = DOOR_LEFT_ID
+
+    # ----- Add oriented wall caps on south/east edges -----
+    # These help close visual gaps on viewer-facing edges by baking orientation.
+    def add_bottom_edge_walls() -> None:
+        for x in range(width):
+            for y in range(height):
+                if tiles[x][y] != FLOOR_ID:
+                    continue
+
+                # South neighbor void or plain wall -> orient as north-band wall
+                ny = y + 1
+                if ny < height and tiles[x][ny] in (0, WALL_ID):
+                    tiles[x][ny] = WALL_RIGHT_ID
+
+                # East neighbor void or plain wall -> orient as west-band wall
+                nx = x + 1
+                if nx < width and tiles[nx][y] in (0, WALL_ID):
+                    tiles[nx][y] = WALL_LEFT_ID
+
+    add_bottom_edge_walls()
+
+    # ----- Final wall connection pass -----
+    # Fill remaining voids that sit between wall/door segments so walls connect.
+    def connect_wall_gaps() -> None:
+        wallish = {WALL_ID, WALL_LEFT_ID, WALL_RIGHT_ID}
+        doorish = {DOOR_LEFT_ID, DOOR_RIGHT_ID}
+
+        for x in range(1, width - 1):
+            for y in range(1, height - 1):
+                if tiles[x][y] != 0:
+                    continue
+
+                north = tiles[x][y - 1] in wallish or tiles[x][y - 1] in doorish
+                south = tiles[x][y + 1] in wallish or tiles[x][y + 1] in doorish
+                west  = tiles[x - 1][y] in wallish or tiles[x - 1][y] in doorish
+                east  = tiles[x + 1][y] in wallish or tiles[x + 1][y] in doorish
+
+                connect_count = north + south + west + east
+                if connect_count < 2:
+                    continue
+
+                if west and east and not north and not south:
+                    tiles[x][y] = WALL_LEFT_ID
+                elif north and south and not west and not east:
+                    tiles[x][y] = WALL_RIGHT_ID
+                else:
+                    tiles[x][y] = WALL_ID
+
+    connect_wall_gaps()
 
     # ----- Place stairs -----
     # If boss room exists (and boss is enabled), stairs go in the boss room.

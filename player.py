@@ -1,69 +1,82 @@
 # player.py
 
 from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Dict, List, Tuple, Any
+from typing import Any, Tuple
 
 import math
 from OpenGL.GL import *
+
+from perspective import DIABLO_ISO_ASPECT, iso_half_extents
+from sprite_atlas import SpriteAtlas, SpriteAnimationSet
 
 
 # ====================================================
 #   SPRITE LOADER
 # ====================================================
 
+
 class SpriteLoader:
     """
-    Minimal sprite loader for an 8-direction animated atlas.
-
-    Assumes:
-    - Atlas is ATLAS_COLS x ATLAS_ROWS grid of frames.
-    - Each direction uses one row with a fixed frame_count.
+    Sprite animation helper that works with a SpriteAnimationSet containing
+    8-direction atlases (idle/walk/attack, etc.).
     """
 
-    ATLAS_COLS = 30
-    ATLAS_ROWS = 8
-
-    # direction -> (row_index, frame_count)
-    DIRECTION_ROWS: Dict[str, Tuple[int, int]] = {
-        "S":  (0, 29),
-        "SW": (1, 29),
-        "W":  (2, 29),
-        "NW": (3, 29),
-        "N":  (4, 29),
-        "NE": (5, 29),
-        "E":  (6, 29),
-        "SE": (7, 29),
-    }
-
-    def __init__(self, frames_per_second: float = 12.0) -> None:
+    def __init__(
+        self,
+        animations: SpriteAnimationSet,
+        frames_per_second: float = 12.0,
+        max_tick: float | None = None,
+    ) -> None:
+        self.animations = animations
         self.fps = frames_per_second
-        self.frame_duration = 1.0 / frames_per_second
+        self.frame_duration = 1.0 / max(1e-5, frames_per_second)
+        self.max_tick = max_tick
 
         self.animation_time = 0.0
         self.current_frame = 0
         self.is_moving = False
 
-        # Current facing direction
-        self.current_direction: str = "S"
+        self.current_state: str = animations.default_state
+        self.current_direction: str = self._current_atlas().default_direction
+
+    def _current_atlas(self) -> SpriteAtlas:
+        return self.animations.atlas(self.current_state)
+
+    def get_state(self) -> str:
+        return self.current_state
+
+    def set_state(self, state: str, reset: bool = False) -> None:
+        resolved = self.animations.resolve_state(state)
+        if resolved == self.current_state:
+            return
+        self.current_state = resolved
+        atlas = self._current_atlas()
+        if self.current_direction not in atlas.directions:
+            self.current_direction = atlas.default_direction
+        if reset:
+            self.animation_time = 0.0
+            self.current_frame = 0
 
     def set_direction(self, direction: str) -> None:
-        """Change facing direction and keep animation continuous."""
-        if direction == self.current_direction:
+        atlas = self._current_atlas()
+        resolved = direction if direction in atlas.directions else atlas.default_direction
+        if resolved == self.current_direction:
             return
-        if direction not in self.DIRECTION_ROWS:
-            direction = "S"
-        self.current_direction = direction
-        # Option: reset animation when direction changes
+        self.current_direction = resolved
         self.animation_time = 0.0
         self.current_frame = 0
 
     def update(self, dt: float, is_moving: bool) -> None:
-        """Advance animation if moving; otherwise stick to first frame."""
-        self.is_moving = is_moving
-        row, frame_count = self.DIRECTION_ROWS.get(self.current_direction, (0, 1))
+        if self.max_tick is not None and self.max_tick > 0.0:
+            dt = min(dt, self.max_tick)
 
-        if not is_moving or frame_count <= 1:
+        self.is_moving = is_moving
+        atlas = self._current_atlas()
+        frame_count = atlas.frame_count(self.current_direction)
+
+        if frame_count <= 1:
             self.animation_time = 0.0
             self.current_frame = 0
             return
@@ -74,57 +87,49 @@ class SpriteLoader:
             self.current_frame = (self.current_frame + 1) % frame_count
 
     def get_current_uv(self) -> Tuple[float, float, float, float]:
-        """
-        Get UV coords (u0, v0, u1, v1) for the current frame/direction.
-        """
-        direction = self.current_direction
-        row, frame_count = self.DIRECTION_ROWS.get(direction, (0, 1))
+        frame = self._current_atlas().get_frame(self.current_direction, self.current_frame)
+        if frame is None:
+            return 0.0, 0.0, 0.0, 0.0
+        return frame.u0, frame.v0, frame.u1, frame.v1
 
-        frame_index = self.current_frame % max(1, frame_count)
-        col = frame_index
-
-        u0 = col / self.ATLAS_COLS
-        v0 = row / self.ATLAS_ROWS
-        u1 = (col + 1) / self.ATLAS_COLS
-        v1 = (row + 1) / self.ATLAS_ROWS
-        return u0, v0, u1, v1
+    def get_current_texture_id(self) -> int | None:
+        return self._current_atlas().texture_id
 
 
 # ====================================================
 #   PLAYER
 # ====================================================
 
+
 @dataclass
 class Player:
-    """
-    Simple player character with sprite atlas for 2D isometric rendering.
-    """
-
     x: float
     y: float
     z: float
-    sprite_texture_id: int | None
     sprite_loader: SpriteLoader
-    sprite_size: float = 4.0
+    iso_tile_width: float = 128.0
+    iso_aspect: float = DIABLO_ISO_ASPECT
+    sprite_width_tiles: float = 0.3333
+    sprite_height_tiles: float = 0.9166
 
-    # Collision radius (world units) around center
     COLLISION_PADDING: float = 0.30
 
-    # Current state
     is_moving: bool = False
 
     def update_facing_direction(self, dx: float, dz: float) -> None:
-        """Map movement vector (dx, dz) to one of 8 directions."""
+        """Map world movement (dx, dz) to screen-space diamond facings."""
         if dx == 0.0 and dz == 0.0:
-            return  # keep current direction
+            return
 
-        angle = math.degrees(math.atan2(dz, dx))  # atan2(z, x)
+        screen_dx = dz - dx
+        screen_dz = dx + dz
+        if screen_dx == 0.0 and screen_dz == 0.0:
+            return
 
-        # Convert to 0..360
+        angle = math.degrees(math.atan2(-screen_dz, screen_dx))
         if angle < 0:
             angle += 360.0
 
-        # 8-way split (N, NE, E, SE, S, SW, W, NW)
         if 337.5 <= angle or angle < 22.5:
             direction = "E"
         elif 22.5 <= angle < 67.5:
@@ -142,20 +147,14 @@ class Player:
         else:
             direction = "SE"
 
+        if direction == "S":
+            direction = "W"
+        elif direction == "W":
+            direction = "S"
+
         self.sprite_loader.set_direction(direction)
 
-    # ------------------------------
-    #   Movement & collision
-    # ------------------------------
-
     def move(self, dx: float, dz: float, dungeon: Any) -> None:
-        """
-        Move the player with simple collision detection against dungeon walls.
-        Dungeon is expected to have:
-            - dungeon.voxel_scale = (vx, vy, vz)
-            - dungeon.dungeon_size = (nx, ny, nz)
-            - dungeon.grid[y][z][x] with "FLOOR"/"WALL"/"DOOR"/"STAIRS"/None
-        """
         # Move in X
         new_x = self.x + dx
         if not self.check_collision(new_x, self.z, dungeon):
@@ -166,27 +165,18 @@ class Player:
         if not self.check_collision(self.x, new_z, dungeon):
             self.z = new_z
 
-        # Update facing based on move direction
         self.update_facing_direction(dx, dz)
 
     def check_collision(self, wx: float, wz: float, dungeon: Any) -> bool:
-        """
-        Check collision at world position (wx, wz).
-
-        Any tile with:
-            - None
-            - "WALL"
-        is considered solid. "DOOR" and "STAIRS" are walkable for now.
-        """
         vx, vy, vz = dungeon.voxel_scale
         nx, ny, nz = dungeon.dungeon_size
-        grid_y = 0  # ground layer
+        grid_y = 0
 
         offsets = [
             (-self.COLLISION_PADDING, -self.COLLISION_PADDING),
-            ( self.COLLISION_PADDING, -self.COLLISION_PADDING),
-            (-self.COLLISION_PADDING,  self.COLLISION_PADDING),
-            ( self.COLLISION_PADDING,  self.COLLISION_PADDING),
+            (self.COLLISION_PADDING, -self.COLLISION_PADDING),
+            (-self.COLLISION_PADDING, self.COLLISION_PADDING),
+            (self.COLLISION_PADDING, self.COLLISION_PADDING),
         ]
 
         for ox, oz in offsets:
@@ -196,74 +186,50 @@ class Player:
             grid_x = int(check_x / vx)
             grid_z = int(check_z / vz)
 
-            # Out of bounds ⇒ collision
             if grid_x < 0 or grid_x >= nx or grid_z < 0 or grid_z >= nz:
                 return True
 
             cell = dungeon.grid[grid_y][grid_z][grid_x]
-
-            # None or explicit wall is solid
-            if cell is None or cell == "WALL":
+            if cell is None or cell in ("WALL", "WALL_L", "WALL_R", "VOID", "STAIRS"):
                 return True
 
         return False
 
-    # ------------------------------
-    #   2D ISOMETRIC RENDER (DIABLO STYLE)
-    # ------------------------------
-
     def render_iso_2d(self, view, dungeon, screen_w: int, screen_h: int) -> None:
-        """
-        Diablo-style 2D isometric rendering.
-
-        - Uses the same tile-space center as draw_dungeon_iso_2d (ViewState).
-        - Converts player world (x, z) to tile coords, then to screen (sx, sy).
-        - Draws a screen-aligned sprite with bottom-center anchored on the tile.
-        """
-        if self.sprite_texture_id is None:
+        texture_id = self.sprite_loader.get_current_texture_id()
+        if texture_id is None:
             return
 
         vx, vy, vz = dungeon.voxel_scale
         center_tx = float(view.tile_x)
         center_tz = float(view.tile_y)
 
-        # Player's tile coordinates (fractional is fine)
         tx = self.x / vx
         tz = self.z / vz
 
-        # Screen center in pixels
         center_sx = screen_w // 2
         center_sy = screen_h // 2
 
-        # Same tile footprint as draw_dungeon_iso_2d
-        tile_w = 128
-        tile_h = 64
-        half_w = tile_w // 2
-        half_h = tile_h // 2
+        tile_w = self.iso_tile_width
+        half_w, half_h = iso_half_extents(tile_w, self.iso_aspect)
+        tile_h = half_h * 2.0
 
-        # Offset from camera center in tile space
         dx = tx - center_tx
         dz = tz - center_tz
 
-        # Isometric mapping to screen space
         sx = center_sx + (dx - dz) * half_w
         sy = center_sy + (dx + dz) * half_h
 
-        # Sprite size on screen (in pixels)
-        # Roughly one tile wide, ~3 tiles tall → Diablo-ish proportions.
-        sprite_w = tile_w * 0.8
-        sprite_h = tile_h * 3.0
+        sprite_w = tile_w * self.sprite_width_tiles
+        sprite_h = tile_h * self.sprite_height_tiles
 
-        # Anchor bottom-center of sprite on (sx, sy)
-        left   = sx - sprite_w / 2.0
-        right  = sx + sprite_w / 2.0
+        left = sx - sprite_w / 2.0
+        right = sx + sprite_w / 2.0
         bottom = sy
-        top    = sy - sprite_h
+        top = sy - sprite_h
 
-        # UVs from the 8-direction animation atlas
         u0, v0, u1, v1 = self.sprite_loader.get_current_uv()
 
-        # 2D orthographic, no depth
         glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT)
 
         glDisable(GL_LIGHTING)
@@ -273,7 +239,6 @@ class Player:
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(GL_FALSE)
 
-        # Set up pixel-space orthographic projection
         glMatrixMode(GL_PROJECTION)
         glPushMatrix()
         glLoadIdentity()
@@ -283,27 +248,24 @@ class Player:
         glPushMatrix()
         glLoadIdentity()
 
-        glBindTexture(GL_TEXTURE_2D, self.sprite_texture_id)
+        glBindTexture(GL_TEXTURE_2D, texture_id)
         glColor4f(1.0, 1.0, 1.0, 1.0)
 
-        # Draw sprite quad (top-left origin in screen space)
         glBegin(GL_QUADS)
-        # top-left
         glTexCoord2f(u0, v0)
         glVertex2f(left, top)
-        # top-right
+
         glTexCoord2f(u1, v0)
         glVertex2f(right, top)
-        # bottom-right
+
         glTexCoord2f(u1, v1)
         glVertex2f(right, bottom)
-        # bottom-left
+
         glTexCoord2f(u0, v1)
         glVertex2f(left, bottom)
         glEnd()
 
-        # Restore matrices and GL state
-        glPopMatrix()  # MODELVIEW
+        glPopMatrix()
         glMatrixMode(GL_PROJECTION)
         glPopMatrix()
         glMatrixMode(GL_MODELVIEW)
