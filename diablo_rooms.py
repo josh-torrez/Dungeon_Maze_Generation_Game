@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, List, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Sequence
 
 from classic_dungeon import DOOR_HORIZONTAL_ID, DOOR_VERTICAL_ID
 
@@ -27,6 +27,7 @@ class RoomTemplate:
     height: int
     tiles: List[List[int]]
     doorways: List[Doorway]
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     def clone(self) -> "RoomTemplate":
         """Deep copy helper so templates can be reused safely."""
@@ -36,6 +37,7 @@ class RoomTemplate:
             height=self.height,
             tiles=[row[:] for row in self.tiles],
             doorways=list(self.doorways),
+            metadata=dict(self.metadata),
         )
 
 

@@ -30,6 +30,12 @@ EDGE_E = 8
 
 DOOR_CELLS = {"DOOR", "DOOR_L", "DOOR_R"}
 STAIR_CELLS = {"STAIRS"}
+DOWN_STAIRS_KEYS = {
+    "l1_stairs_down_piece_a",
+    "l1_stairs_down_piece_b",
+    "l1_stairs_down_piece_c",
+    "l1_stairs_down_piece_d",
+}
 
 
 def _tile_key_at(dungeon, x: int, z: int) -> str | None:
@@ -119,6 +125,36 @@ def _wall_fade_alpha(
     return max(0.2, 1.0 - fade)
 
 
+def _iso_metrics(tx: float, tz: float) -> tuple[float, float]:
+    """Return (diag, iso_x) coordinates for a tile-space position."""
+    diag = tx + tz
+    iso_x = tx - tz
+    return diag, iso_x
+
+
+def _should_occlude(
+    player_diag: float | None,
+    player_iso_x: float | None,
+    occ_diag: float | None,
+    occ_iso_x: float | None,
+    max_diag_delta: float = 7.0,
+    lateral_threshold: float = 7.5,
+) -> bool:
+    if (
+        player_diag is None
+        or player_iso_x is None
+        or occ_diag is None
+        or occ_iso_x is None
+    ):
+        return False
+    diag_delta = occ_diag - player_diag
+    if diag_delta < -0.35 or diag_delta > max_diag_delta:
+        return False
+    if abs(occ_iso_x - player_iso_x) > lateral_threshold:
+        return False
+    return True
+
+
 @dataclass
 class QuadBatchBuffers:
     vertex_vbo: int
@@ -153,6 +189,7 @@ class DungeonRenderCache:
     player_tile_z: float = math.nan
     light_signature: tuple = field(default_factory=tuple)
     floor_pass: PassCache = field(default_factory=lambda: PassCache("floors"))
+    stairs_pass: PassCache = field(default_factory=lambda: PassCache("stairs"))
     wall_back_pass: PassCache = field(default_factory=lambda: PassCache("walls_back"))
     wall_front_pass: PassCache = field(default_factory=lambda: PassCache("walls_front"))
 
@@ -334,9 +371,16 @@ def _rebuild_render_cache(
     tile_coords = list(_iter_tiles_isometric(min_x, max_x, min_z, max_z))
 
     floor_pass = cache.floor_pass
+    stairs_pass = cache.stairs_pass
     floor_pass.clear()
+    stairs_pass.clear()
+
+    wall_quads: list[
+        tuple[float, AtlasRegion, float, float, float, float, float, tuple[float, float, float, float], float | None, float | None]
+    ] = []
 
     z_floor = 0.0
+    z_stairs = -0.05
     for tx, tz in tile_coords:
         if (tx, tz) in wall_slots:
             continue
@@ -362,16 +406,23 @@ def _rebuild_render_cache(
 
         tile_light = sample_tile_light(lights, tx + 0.5, tz + 0.5, ambient_light)
         color = (tile_light, tile_light, tile_light, 1.0)
-        _append_quad(floor_pass.positions, floor_pass.uvs, floor_pass.colors, left, right, top, bottom, z_floor, region, color)
+        is_stair = cell in STAIR_CELLS
+        target_pass = stairs_pass if is_stair else floor_pass
+        z_val = z_stairs if is_stair else z_floor
+        _append_quad(target_pass.positions, target_pass.uvs, target_pass.colors, left, right, top, bottom, z_val, region, color)
+
+        if is_stair and tile_key in DOWN_STAIRS_KEYS:
+            occ_alpha = _wall_fade_alpha(tx, tz, player_tile) * 0.55
+            occ_color = (tile_light, tile_light, tile_light, occ_alpha)
+            sample_tx = tx + 0.5
+            sample_tz = tz + 0.5
+            occ_diag, occ_iso = _iso_metrics(sample_tx, sample_tz)
+            wall_quads.append((top, region, left, right, top, bottom, z_stairs, occ_color, occ_diag, occ_iso))
 
     z_north = -0.2
     z_south = -0.3
     z_corner = -0.25
     z_door = -0.2
-
-    wall_quads: list[
-        tuple[float, AtlasRegion, float, float, float, float, float, tuple[float, float, float, float], float | None]
-    ] = []
 
     def enqueue_quad(
         region: AtlasRegion,
@@ -381,9 +432,12 @@ def _rebuild_render_cache(
         bottom: float,
         z_val: float,
         color: tuple[float, float, float, float],
-        occlusion_z: float | None = None,
+        occlusion_sample: tuple[float, float] | None = None,
     ):
-        wall_quads.append((top, region, left, right, top, bottom, z_val, color, occlusion_z))
+        occ_diag = occ_iso = None
+        if occlusion_sample is not None:
+            occ_diag, occ_iso = _iso_metrics(*occlusion_sample)
+        wall_quads.append((top, region, left, right, top, bottom, z_val, color, occ_diag, occ_iso))
 
     for tx, tz in tile_coords:
         cell = grid[0][tz][tx]
@@ -443,8 +497,9 @@ def _rebuild_render_cache(
                 edge_light = sample_tile_light(lights, tx + 0.5, tz + 1.5, ambient_light)
                 edge_alpha = _wall_fade_alpha(tx, tz + 1, player_tile)
                 color = (edge_light, edge_light, edge_light, edge_alpha)
-                band_tz = tz + 1.0
-                enqueue_quad(region, left, right, top, bottom, z_south, color, band_tz)
+                sample_tx = tx + 0.5
+                sample_tz = tz + 1.0
+                enqueue_quad(region, left, right, top, bottom, z_south, color, (sample_tx, sample_tz))
 
         if bits & EDGE_E:
             region = atlas.wall_left
@@ -458,8 +513,9 @@ def _rebuild_render_cache(
                 edge_light = sample_tile_light(lights, tx + 1.5, tz + 0.5, ambient_light)
                 edge_alpha = _wall_fade_alpha(tx + 1, tz, player_tile)
                 color = (edge_light, edge_light, edge_light, edge_alpha)
-                band_tz = tz + 0.0
-                enqueue_quad(region, left, right, top, bottom, z_south, color, band_tz)
+                sample_tx = tx + 1.0
+                sample_tz = tz + 0.5
+                enqueue_quad(region, left, right, top, bottom, z_south, color, (sample_tx, sample_tz))
 
     for tx, tz in tile_coords:
         cell = grid[0][tz][tx]
@@ -525,7 +581,7 @@ def _rebuild_render_cache(
         light_val = sample_tile_light(lights, sample_tx, sample_tz, ambient_light)
         alpha = _wall_fade_alpha(sample_tx, sample_tz, player_tile)
         color = (light_val, light_val, light_val, alpha)
-        enqueue_quad(region, left, right, top, bottom, z_door, color, sample_tz)
+        enqueue_quad(region, left, right, top, bottom, z_door, color, (sample_tx, sample_tz))
 
     wall_quads.sort(key=lambda item: item[0])
 
@@ -533,11 +589,10 @@ def _rebuild_render_cache(
     wall_front = cache.wall_front_pass
     wall_back.clear()
     wall_front.clear()
-    player_z = player_tile[1] if player_tile is not None else None
-    for _, region, left, right, top, bottom, z_val, color, occ_z in wall_quads:
-        is_front = False
-        if player_z is not None and occ_z is not None and occ_z >= player_z - 0.05:
-            is_front = True
+    player_diag = player_tile[0] + player_tile[1] if player_tile is not None else None
+    player_iso = player_tile[0] - player_tile[1] if player_tile is not None else None
+    for _, region, left, right, top, bottom, z_val, color, occ_diag, occ_iso in wall_quads:
+        is_front = _should_occlude(player_diag, player_iso, occ_diag, occ_iso)
         target_pass = wall_front if is_front else wall_back
         _append_quad(target_pass.positions, target_pass.uvs, target_pass.colors, left, right, top, bottom, z_val, region, color)
 
@@ -644,6 +699,7 @@ def draw_dungeon_iso_2d(
         _draw_quad_pass(cache.wall_front_pass)
     else:
         _draw_quad_pass(cache.floor_pass)
+        _draw_quad_pass(cache.stairs_pass)
         _draw_quad_pass(cache.wall_back_pass)
 
     # restore state

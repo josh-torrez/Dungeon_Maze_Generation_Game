@@ -177,32 +177,7 @@ class Player:
             self.z = new_z
 
     def check_collision(self, wx: float, wz: float, dungeon: Any) -> bool:
-        vx, vy, vz = dungeon.voxel_scale
-        nx, ny, nz = dungeon.dungeon_size
-        grid_y = 0
-
-        offsets = [
-            (-self.COLLISION_PADDING, -self.COLLISION_PADDING),
-            (self.COLLISION_PADDING, -self.COLLISION_PADDING),
-            (-self.COLLISION_PADDING, self.COLLISION_PADDING),
-            (self.COLLISION_PADDING, self.COLLISION_PADDING),
-        ]
-
-        for ox, oz in offsets:
-            check_x = wx + ox
-            check_z = wz + oz
-
-            grid_x = int(check_x / vx)
-            grid_z = int(check_z / vz)
-
-            if grid_x < 0 or grid_x >= nx or grid_z < 0 or grid_z >= nz:
-                return True
-
-            cell = dungeon.grid[grid_y][grid_z][grid_x]
-            if cell is None or cell in ("WALL", "WALL_L", "WALL_R", "VOID", "STAIRS"):
-                return True
-
-        return False
+        return collides_with_world(wx, wz, dungeon, padding=self.COLLISION_PADDING)
 
     def render_iso_2d(
         self,
@@ -265,7 +240,8 @@ class Player:
         glLoadIdentity()
 
         glBindTexture(GL_TEXTURE_2D, texture_id)
-        glColor4f(1.0, 1.0, 1.0, 1.0)
+        occlusion_alpha = occlusion_alpha_for_tile(dungeon, (tx, tz))
+        glColor4f(1.0, 1.0, 1.0, occlusion_alpha)
 
         if shader is not None:
             shader.use()
@@ -297,3 +273,106 @@ class Player:
             shader.stop()
 
         glPopAttrib()
+
+
+def collides_with_world(wx: float, wz: float, dungeon: Any, padding: float = 0.30) -> bool:
+    """
+    Shared collision helper that treats solid walls, stairs, and void tiles as blocking.
+    """
+    vx, _, vz = dungeon.voxel_scale
+    nx, _, nz = dungeon.dungeon_size
+    grid_y = 0
+    offsets = [
+        (-padding, -padding),
+        (padding, -padding),
+        (-padding, padding),
+        (padding, padding),
+    ]
+    for ox, oz in offsets:
+        check_x = wx + ox
+        check_z = wz + oz
+        grid_x = int(check_x / vx)
+        grid_z = int(check_z / vz)
+        if grid_x < 0 or grid_x >= nx or grid_z < 0 or grid_z >= nz:
+            return True
+        cell = dungeon.grid[grid_y][grid_z][grid_x]
+        if cell is None or cell in ("WALL", "WALL_L", "WALL_R", "VOID", "STAIRS"):
+            return True
+    return False
+OCCLUDER_CELLS = {"WALL", "WALL_L", "WALL_R"}
+DOWN_STAIRS_KEYS = {
+    "l1_stairs_down_piece_a",
+    "l1_stairs_down_piece_b",
+    "l1_stairs_down_piece_c",
+    "l1_stairs_down_piece_d",
+}
+
+
+def _is_down_stair_tile(dungeon, tx: int, tz: int) -> bool:
+    keys = getattr(dungeon, "tile_keys", None)
+    if not keys:
+        return False
+    if not (0 <= tz < len(keys)):
+        return False
+    row = keys[tz]
+    if not (0 <= tx < len(row)):
+        return False
+    return row[tx] in DOWN_STAIRS_KEYS
+def _wall_fade_alpha(
+    tx: float,
+    tz: float,
+    player_tile: tuple[float, float] | None,
+    fade_distance: float = 3.5,
+    lateral_threshold: float = 6.0,
+) -> float:
+    if player_tile is None:
+        return 1.0
+    px, pz = player_tile
+    dz = tz - pz
+    if dz <= 0:
+        return 1.0
+    if abs(tx - px) > lateral_threshold:
+        return 1.0
+    fade = min(1.0, dz / fade_distance)
+    return max(0.2, 1.0 - fade)
+
+
+def occlusion_alpha_for_tile(
+    dungeon,
+    tile: tuple[float, float],
+    search_depth: int = 3,
+) -> float:
+    if dungeon is None or not hasattr(dungeon, "grid"):
+        return 1.0
+    grid = dungeon.grid[0]
+    depth = len(grid)
+    width = len(grid[0]) if depth else 0
+    if depth == 0 or width == 0:
+        return 1.0
+    px, pz = tile
+    pi_x = int(px)
+    pi_z = int(pz)
+    best = 1.0
+    for offset in range(1, search_depth + 1):
+        tz = pi_z + offset
+        if tz < 0 or tz >= depth:
+            continue
+        for dx in (-1, 0, 1):
+            tx = pi_x + dx
+            if tx < 0 or tx >= width:
+                continue
+            cell = grid[tz][tx]
+            tile_center_z = tz + 0.5
+            if pz <= tile_center_z:
+                continue
+            scaled = 1.0
+            if cell == "STAIRS":
+                if not _is_down_stair_tile(dungeon, tx, tz):
+                    continue
+                scaled = 0.5
+            elif cell not in OCCLUDER_CELLS:
+                continue
+            alpha = _wall_fade_alpha(tx, tz, tile) * scaled
+            if alpha < best:
+                best = alpha
+    return best

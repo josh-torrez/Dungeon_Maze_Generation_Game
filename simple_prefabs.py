@@ -5,7 +5,10 @@ from typing import List, Sequence, Tuple
 from classic_dungeon import (
     DOOR_HORIZONTAL_ID,
     DOOR_VERTICAL_ID,
-    STAIRS_DOWN_ID,
+    STAIRS_DOWN_PIECE_A_ID,
+    STAIRS_DOWN_PIECE_B_ID,
+    STAIRS_DOWN_PIECE_C_ID,
+    STAIRS_DOWN_PIECE_D_ID,
 )
 from diablo_rooms import Doorway, RoomTemplate
 
@@ -48,19 +51,21 @@ def simple_prefabs() -> List[RoomTemplate]:
 
 
 def start_room_prefab(width: int = 12, height: int = 12) -> RoomTemplate:
-    width = max(2, width)
-    height = max(2, height)
+    width = max(8, width)
+    height = max(8, height)
     room = _build_room("SD_START_ROOM", width, height)
 
     wall_row = 0
     span_start = None
-    for x in range(1, width - 4):
+    preferred_start = max(1, min(width - 5, (width // 2) - 2))
+    candidates = [preferred_start] + [x for x in range(1, width - 4) if x != preferred_start]
+    for x in candidates:
         if room.tiles[wall_row][x:x + 5] == [2, 2, 2, 2, 2]:
             span_start = x
             break
 
     if span_start is None:
-        span_start = max(1, (width // 2) - 2)
+        span_start = preferred_start
 
     strip_cols = [span_start + i for i in range(5)]
     center_col = strip_cols[2]
@@ -73,29 +78,34 @@ def start_room_prefab(width: int = 12, height: int = 12) -> RoomTemplate:
     room.tiles[min(height - 1, wall_row + 1)][left_col] = 58
     room.tiles[min(height - 1, wall_row + 1)][center_col] = 59
     room.tiles[min(height - 1, wall_row + 1)][right_col] = 60
+    room.metadata["start_stair_cols"] = strip_cols
+    room.metadata["start_stair_wall_row"] = wall_row
     return room
 
 
 def end_room_prefab(width: int = 12, height: int = 12) -> RoomTemplate:
-    width = max(2, width)
-    height = max(2, height)
+    width = max(4, width)
+    height = max(4, height)
     room = _build_room("SD_END_ROOM", width, height)
-    wall_row = 0
-    span_start = None
-    for x in range(1, width - 4):
-        if room.tiles[wall_row][x:x + 5] == [2, 2, 2, 2, 2]:
-            span_start = x
-            break
 
-    if span_start is None:
-        span_start = max(1, (width // 2) - 2)
+    center_x = width // 2
+    center_y = height // 2
+    inner_min_x = 1
+    inner_min_y = 1
+    inner_max_x = max(inner_min_x + 1, width - 2)
+    inner_max_y = max(inner_min_y + 1, height - 2)
+    top_left_x = max(inner_min_x, min(inner_max_x - 1, center_x - 1))
+    top_left_y = max(inner_min_y, min(inner_max_y - 1, center_y - 1))
 
-    strip_cols = [span_start + i for i in range(5)]
-    center_col = strip_cols[2]
-
-    for col in strip_cols:
-        room.tiles[wall_row][col] = 13
-    room.tiles[min(height - 2, wall_row + 1)][center_col] = STAIRS_DOWN_ID
+    placements = [
+        (top_left_x, top_left_y, STAIRS_DOWN_PIECE_A_ID),
+        (top_left_x + 1, top_left_y, STAIRS_DOWN_PIECE_B_ID),
+        (top_left_x, top_left_y + 1, STAIRS_DOWN_PIECE_C_ID),
+        (top_left_x + 1, top_left_y + 1, STAIRS_DOWN_PIECE_D_ID),
+    ]
+    for px, py, tile_id in placements:
+        room.tiles[py][px] = tile_id
+    room.metadata["end_stair_origin"] = (top_left_x, top_left_y)
     return room
 def plug_prefab(direction: str) -> RoomTemplate:
     if direction in ("N", "S"):

@@ -95,6 +95,10 @@ def load_dungeon_atlas(load_texture_func, image_path: str | None = None) -> Dung
         "l1_stairs_down_riser_a": (3, 3),
         "l1_stairs_down_riser_b": (4, 3),
         "l1_stairs_down": (5, 3),
+        "l1_stairs_down_piece_a": (16, 2),
+        "l1_stairs_down_piece_b": (17, 2),
+        "l1_stairs_down_piece_c": (18, 2),
+        "l1_stairs_down_piece_d": (19, 2),
     }
 
     sprite_map: Dict[str, AtlasRegion | None] = {}

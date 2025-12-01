@@ -3,6 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, Mapping
 
+from classic_dungeon import (
+    STAIRS_DOWN_PIECE_A_ID,
+    STAIRS_DOWN_PIECE_B_ID,
+    STAIRS_DOWN_PIECE_C_ID,
+    STAIRS_DOWN_PIECE_D_ID,
+)
 from dungeon_layout import TileType
 
 
@@ -35,6 +41,10 @@ REQUIRED_SPRITE_KEYS: Mapping[str, str] = {
     "l1_stairs_down_step_b": "Stair segment B",
     "l1_stairs_down_riser_a": "Stair riser A",
     "l1_stairs_down_riser_b": "Stair riser B",
+    "l1_stairs_down_piece_a": "Stairs down quadrant A",
+    "l1_stairs_down_piece_b": "Stairs down quadrant B",
+    "l1_stairs_down_piece_c": "Stairs down quadrant C",
+    "l1_stairs_down_piece_d": "Stairs down quadrant D",
     "l1_stairs_down": "Single-piece stairs down placeholder",
 }
 
@@ -52,6 +62,18 @@ DIABLO_L1_TILES: Dict[int, DiabloTileDef] = {
     59: DiabloTileDef(59, "STAIRS_SEG_C", TileType.STAIRS_UP, "l1_stairs_down_riser_a"),
     60: DiabloTileDef(60, "STAIRS_SEG_D", TileType.STAIRS_UP, "l1_stairs_down_riser_b"),
     62: DiabloTileDef(62, "STAIRS_DOWN", TileType.STAIRS_DOWN, "l1_stairs_down"),
+    STAIRS_DOWN_PIECE_A_ID: DiabloTileDef(
+        STAIRS_DOWN_PIECE_A_ID, "STAIRS_DOWN_A", TileType.STAIRS_DOWN, "l1_stairs_down_piece_a"
+    ),
+    STAIRS_DOWN_PIECE_B_ID: DiabloTileDef(
+        STAIRS_DOWN_PIECE_B_ID, "STAIRS_DOWN_B", TileType.STAIRS_DOWN, "l1_stairs_down_piece_b"
+    ),
+    STAIRS_DOWN_PIECE_C_ID: DiabloTileDef(
+        STAIRS_DOWN_PIECE_C_ID, "STAIRS_DOWN_C", TileType.STAIRS_DOWN, "l1_stairs_down_piece_c"
+    ),
+    STAIRS_DOWN_PIECE_D_ID: DiabloTileDef(
+        STAIRS_DOWN_PIECE_D_ID, "STAIRS_DOWN_D", TileType.STAIRS_DOWN, "l1_stairs_down_piece_d"
+    ),
 }
 
 

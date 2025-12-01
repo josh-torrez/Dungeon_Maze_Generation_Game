@@ -15,6 +15,14 @@ from classic_adapter import build_voxel_dungeon_from_classic
 from classic_dungeon import generate_classic_level
 from draw_dungeon import draw_dungeon_iso_2d
 from dungeon_layout import DungeonGenerationConfig, DungeonLayout
+from enemies import (
+    Enemy,
+    diablo_enemy_roster,
+    load_enemy_sprite_sets,
+    render_enemies_iso,
+    spawn_diablo_enemies_in_rooms,
+)
+from cursor import CursorManager
 from hybrid_generator import HybridDungeonGenerator
 from perspective import IsometricCamera, ViewState
 from player import Player, SpriteLoader
@@ -152,6 +160,10 @@ def main():
     sprite_set = SpriteAnimationSet(states=player_states, default_state="idle")
     animation_tick_cap = 1.0 / 90.0
     sprite_loader = SpriteLoader(sprite_set, frames_per_second=30.0, max_tick=animation_tick_cap)
+    enemy_sprite_sets = load_enemy_sprite_sets(
+        load_texture,
+        assets_dir=os.path.join(script_dir, "Assets"),
+    )
 
     vx, vy, vz = dungeon.voxel_scale
     cx, cz = layout.width // 2, layout.height // 2
@@ -173,6 +185,19 @@ def main():
         iso_tile_width=atlas.tile_w,
     )
 
+    enemy_roster = diablo_enemy_roster()
+    enemies: list[Enemy] = spawn_diablo_enemies_in_rooms(
+        enemy_roster,
+        dungeon,
+        layout,
+        spawn_tile=(spawn_tx, spawn_tz),
+        sprite_sets=enemy_sprite_sets,
+    )
+    if enemies:
+        print(f"Spawned {len(enemies)} Diablo-inspired enemies throughout the dungeon.")
+
+    cursor = CursorManager(exit_tile=layout.metadata.get("end_stairs"))
+
     view = ViewState(
         tile_x=player.x / vx,
         tile_y=player.z / vz,
@@ -193,6 +218,8 @@ def main():
     running = True
     move_speed = 8.0
     map_overlay_enabled = False
+    fog_debug_disabled = False
+    hovered_enemy: Enemy | None = None
 
     while running:
         dt = clock.tick(60) / 1000.0
@@ -205,6 +232,11 @@ def main():
                     running = False
                 elif event.key == K_TAB and not getattr(event, "repeat", False):
                     map_overlay_enabled = not map_overlay_enabled
+                elif event.key == K_BACKQUOTE and not getattr(event, "repeat", False):
+                    fog_debug_disabled = not fog_debug_disabled
+                    fog_of_war.set_full_reveal(fog_debug_disabled)
+                    state_label = "disabled" if fog_debug_disabled else "enabled"
+                    print(f"[debug] Fog of war {state_label}")
 
         keys = pygame.key.get_pressed()
         input_x = 0.0
@@ -257,6 +289,8 @@ def main():
             sprite_loader.set_state(desired_state)
         player.is_moving = is_moving
         sprite_loader.update(dt, is_moving)
+        for enemy in enemies:
+            enemy.update(dt, (player.x, player.z), dungeon)
 
         player_tile_x = player.x / vx
         player_tile_z = player.z / vz
@@ -264,6 +298,18 @@ def main():
         view.tile_x = player_tile_x
         view.tile_y = player_tile_z
         camera.apply(view, target_y=0.0)
+
+        mouse_pos = pygame.mouse.get_pos()
+        cursor.update(
+            enemies,
+            view,
+            dungeon,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            atlas.tile_w,
+            player.iso_aspect,
+            mouse_pos,
+        )
 
         iso_lights = [
             LightSource(
@@ -290,7 +336,26 @@ def main():
             ambient_light=0.2,
             player_tile=(player_tile_x, player_tile_z),
         )
+        render_enemies_iso(
+            enemies,
+            view,
+            dungeon,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            iso_tile_width=atlas.tile_w,
+            highlight_enemy=cursor.hovered_enemy,
+            highlight_shader=shader_program,
+        )
         player.render_iso_2d(view, dungeon, SCREEN_WIDTH, SCREEN_HEIGHT, shader=shader_program)
+        cursor.render_exit_highlight(
+            view,
+            dungeon,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            atlas.tile_w,
+            player.iso_aspect,
+            shader_program,
+        )
         draw_dungeon_iso_2d(
             dungeon,
             atlas,
@@ -355,9 +420,12 @@ def _load_iso_sprite_shader(script_dir: str) -> ShaderProgram | None:
         print(f"[shader] Missing iso shader sources in {shader_dir}")
         return None
 
-    uniform_names = ("u_texture", "u_tint")
+    uniform_names = ("u_texture", "u_tint", "u_alpha_only")
     try:
         shader = load_shader_program("iso_sprite", vertex_path, fragment_path, uniform_names)
+        shader.use()
+        shader.set_uniform_1i("u_alpha_only", 0)
+        shader.stop()
         print(f"[shader] Loaded iso sprite shader (program={shader.program_id})")
         return shader
     except Exception as exc:

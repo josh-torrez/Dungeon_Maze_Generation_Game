@@ -9,6 +9,7 @@ class FogOfWar:
     width: int
     height: int
     visited: list[list[bool]]
+    debug_full_reveal: bool = False
 
     @classmethod
     def create(cls, width: int, height: int) -> "FogOfWar":
@@ -29,7 +30,12 @@ class FogOfWar:
                 if dx * dx + dz * dz <= radius_sq:
                     self.visited[tz][tx] = True
 
+    def set_full_reveal(self, enabled: bool) -> None:
+        self.debug_full_reveal = enabled
+
     def is_revealed(self, tx: int, tz: int) -> bool:
+        if self.debug_full_reveal:
+            return True
         if 0 <= tz < self.height and 0 <= tx < self.width:
             return self.visited[tz][tx]
         return False

@@ -4,6 +4,13 @@ import random
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
+from classic_dungeon import (
+    STAIRS_DOWN_ID,
+    STAIRS_DOWN_PIECE_A_ID,
+    STAIRS_DOWN_PIECE_B_ID,
+    STAIRS_DOWN_PIECE_C_ID,
+    STAIRS_DOWN_PIECE_D_ID,
+)
 from dungeon_layout import DungeonGenerationConfig, DungeonLayout, TileType
 from diablo_rooms import RoomTemplate
 from diablo_tiles import describe_tile
@@ -14,7 +21,13 @@ from simple_prefabs import (
 )
 
 START_STAIR_TILE_IDS = {57, 58, 59, 60}
-END_STAIR_TILE_IDS = {62}
+END_STAIR_TILE_IDS = {
+    STAIRS_DOWN_ID,
+    STAIRS_DOWN_PIECE_A_ID,
+    STAIRS_DOWN_PIECE_B_ID,
+    STAIRS_DOWN_PIECE_C_ID,
+    STAIRS_DOWN_PIECE_D_ID,
+}
 FLOOR_TILE_ID = 13
 
 
@@ -112,6 +125,7 @@ class HybridDungeonGenerator:
 
     def __post_init__(self) -> None:
         self.rng = random.Random()
+        self._carve_blockers: set[tuple[int, int]] = set()
 
     def generate(self, seed: Optional[int] = None) -> DungeonLayout:
         width = max(20, self.config.width)
@@ -137,6 +151,7 @@ class HybridDungeonGenerator:
         for placement in placements:
             self._carve_room_interior(placement, tiles, ownership)
 
+        self._register_start_room_padding(placements, width, height)
         allowed_start = self._collect_allowed_stairs(placements, "start", START_STAIR_TILE_IDS)
         allowed_end = self._collect_allowed_stairs(placements, "end", END_STAIR_TILE_IDS)
 
@@ -406,14 +421,8 @@ class HybridDungeonGenerator:
     ) -> dict | None:
         door_a = self._closest_doorway(room_a, room_b)
         door_b = self._closest_doorway(room_b, room_a)
-        if door_a is None or door_b is None:
-            start = self._room_center(room_a)
-            end = self._room_center(room_b)
-        else:
-            start = self._door_exit_point(room_a, door_a)
-            end = self._door_exit_point(room_b, door_b)
-            self._stamp_doorway(room_a, door_a, tiles)
-            self._stamp_doorway(room_b, door_b, tiles)
+        start = self._connection_point(room_a, door_a, tiles)
+        end = self._connection_point(room_b, door_b, tiles)
         path = self._manhattan_path(start, end)
         self._carve_path(path, tiles, ownership, f"corridor_{room_a.source}_{room_b.source}")
         return {"path": path, "from": start, "to": end}
@@ -450,6 +459,8 @@ class HybridDungeonGenerator:
 
         def carve_cell(cx: int, cy: int) -> bool:
             if not (0 <= cx < width and 0 <= cy < height):
+                return False
+            if (cx, cy) in self._carve_blockers:
                 return False
             current = ownership[cx][cy]
             if current is not None and not self._is_corridor_owner(current):
@@ -510,6 +521,37 @@ class HybridDungeonGenerator:
     def _room_center(self, placement: PlacedRoom) -> Tuple[int, int]:
         cx = placement.origin[0] + placement.template.width // 2
         cy = placement.origin[1] + placement.template.height // 2
+        return cx, cy
+
+    def _corridor_anchor(self, placement: PlacedRoom) -> Tuple[int, int]:
+        cx, cy = self._room_center(placement)
+        if placement.source == "start":
+            return self._start_corridor_anchor(placement, cx, cy)
+        return cx, cy
+
+    def _start_corridor_anchor(
+        self,
+        placement: PlacedRoom,
+        cx: int,
+        cy: int,
+    ) -> Tuple[int, int]:
+        cols = placement.template.metadata.get("start_stair_cols")
+        if not cols:
+            return cx, cy
+        ox = placement.origin[0]
+        blocked = {ox + col for col in cols}
+        interior_min = ox + 1
+        interior_max = ox + placement.template.width - 2
+        if interior_min > interior_max or cx not in blocked:
+            return cx, cy
+        search_span = placement.template.width
+        for offset in range(1, search_span):
+            for direction in (1, -1):
+                candidate = cx + offset * direction
+                if candidate < interior_min or candidate > interior_max:
+                    continue
+                if candidate not in blocked:
+                    return candidate, cy
         return cx, cy
 
     def _room_meta(self, placement: PlacedRoom) -> dict:
@@ -590,6 +632,17 @@ class HybridDungeonGenerator:
             dx = -1
         return placement.origin[0] + doorway.x + dx, placement.origin[1] + doorway.y + dy
 
+    def _connection_point(
+        self,
+        placement: PlacedRoom,
+        doorway,
+        tiles: List[List[int]],
+    ) -> Tuple[int, int]:
+        if doorway is not None:
+            self._stamp_doorway(placement, doorway, tiles)
+            return self._door_exit_point(placement, doorway)
+        return self._corridor_anchor(placement)
+
     def _carve_room_interior(
         self,
         placement: PlacedRoom,
@@ -610,6 +663,35 @@ class HybridDungeonGenerator:
                     continue
                 tiles[x][y] = 13
                 ownership[x][y] = placement.source
+
+    def _register_start_room_padding(
+        self,
+        placements: Sequence[PlacedRoom],
+        width: int,
+        height: int,
+    ) -> None:
+        self._carve_blockers = set()
+        for placement in placements:
+            if placement.source != "start":
+                continue
+            cols = placement.template.metadata.get("start_stair_cols")
+            wall_row = placement.template.metadata.get("start_stair_wall_row")
+            if not cols or wall_row is None:
+                continue
+            wall_y = placement.origin[1] + wall_row
+            rows = {wall_y}
+            if wall_y > 0:
+                rows.add(wall_y - 1)
+            inner_row = wall_y + 1
+            if inner_row < height:
+                rows.add(inner_row)
+            for local_col in cols:
+                gx = placement.origin[0] + local_col
+                if not (0 <= gx < width):
+                    continue
+                for gy in rows:
+                    if 0 <= gy < height:
+                        self._carve_blockers.add((gx, gy))
 
     def _closest_doorway(
         self,
