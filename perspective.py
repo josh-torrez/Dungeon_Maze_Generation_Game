@@ -13,7 +13,34 @@ from OpenGL.GL import (
     GL_MODELVIEW,
 )
 
-import math
+# Diablo ScrollRT renders 2:1 isometric diamonds (tile width 64px, height 32px).
+# These numbers come straight from devilution's defs.h so we can keep the
+# modern renderer pinned to the same projection.
+DIABLO_BASE_TILE_WIDTH = 64.0
+DIABLO_BASE_TILE_HEIGHT = 32.0
+DIABLO_ISO_ASPECT = DIABLO_BASE_TILE_HEIGHT / DIABLO_BASE_TILE_WIDTH
+
+
+def iso_tile_height(tile_width_pixels: float, iso_aspect: float = DIABLO_ISO_ASPECT) -> float:
+    """
+    Return the on-screen height (in pixels) of an isometric tile footprint.
+
+    `tile_width_pixels` is whatever resolution the atlas uses (HD atlases simply
+    scale Diablo's 64px base); iso_aspect defaults to the ScrollRT ratio of 0.5.
+    """
+    return tile_width_pixels * iso_aspect
+
+
+def iso_half_extents(
+    tile_width_pixels: float,
+    iso_aspect: float = DIABLO_ISO_ASPECT,
+) -> Tuple[float, float]:
+    """
+    Return (half_width_px, half_height_px) for Diablo's ScrollRT projection.
+    """
+    half_w = tile_width_pixels * 0.5
+    half_h = iso_tile_height(tile_width_pixels, iso_aspect) * 0.5
+    return half_w, half_h
 
 
 # ====================================================
@@ -42,8 +69,8 @@ class IsometricCamera:
 
     Geometry:
     - Orthographic projection
-    - Yaw = -45°  → world X/Z become a diamond on screen
-    - Pitch ≈ 35.264° = atan(1 / sqrt(2)) → true 2:1 isometric
+    - Yaw = -45 degrees so world X/Z become a diamond on screen
+    - Pitch ~= 35.264 degrees (atan(1 / sqrt(2))) for a true 2:1 isometric
 
     World model:
     - Tiles live on the XZ plane (Y is up).
@@ -57,7 +84,7 @@ class IsometricCamera:
             tile_size: float = 1.0,
             camera_height: float = 16.0,
             yaw_deg: float = -45.0,
-            pitch_deg: float = 35.2643897,  # ≈ atan(1/sqrt(2)) in degrees
+            pitch_deg: float = 35.2643897,  # atan(1/sqrt(2)) in degrees
             zoom_tiles: float = 40.0,
     ) -> None:
         self.tile_size = tile_size
@@ -74,7 +101,7 @@ class IsometricCamera:
         self._screen_width = 1
         self._screen_height = 1
 
-    # ---------- tile ↔ world helpers ----------
+    # ---------- tile <-> world helpers ----------
 
     def tile_to_world(self, tile_x: float, tile_y: float) -> Tuple[float, float]:
         """

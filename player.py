@@ -9,6 +9,7 @@ import math
 from OpenGL.GL import *
 
 from perspective import DIABLO_ISO_ASPECT, iso_half_extents
+from shader_program import ShaderProgram
 from sprite_atlas import SpriteAtlas, SpriteAnimationSet
 
 
@@ -109,12 +110,15 @@ class Player:
     sprite_loader: SpriteLoader
     iso_tile_width: float = 128.0
     iso_aspect: float = DIABLO_ISO_ASPECT
-    sprite_width_tiles: float = 0.3333
-    sprite_height_tiles: float = 0.9166
+    sprite_width_tiles: float = 0.8
+    sprite_height_tiles: float = 1.6
+    idle_face_delay_frames: int = 8
 
     COLLISION_PADDING: float = 0.30
 
     is_moving: bool = False
+    _idle_counter: int = 0
+    _last_direction: str = "S"
 
     def update_facing_direction(self, dx: float, dz: float) -> None:
         """Map world movement (dx, dz) to screen-space diamond facings."""
@@ -147,12 +151,19 @@ class Player:
         else:
             direction = "SE"
 
-        if direction == "S":
-            direction = "W"
-        elif direction == "W":
-            direction = "S"
-
         self.sprite_loader.set_direction(direction)
+
+    def set_input_direction(self, direction: str | None) -> None:
+        if direction:
+            if direction != self._last_direction:
+                self.sprite_loader.set_direction(direction)
+            self._last_direction = direction
+            self._idle_counter = 0
+        else:
+            if self._idle_counter < self.idle_face_delay_frames:
+                self._idle_counter += 1
+            if self._idle_counter >= self.idle_face_delay_frames:
+                self.sprite_loader.set_direction(self._last_direction)
 
     def move(self, dx: float, dz: float, dungeon: Any) -> None:
         # Move in X
@@ -164,8 +175,6 @@ class Player:
         new_z = self.z + dz
         if not self.check_collision(self.x, new_z, dungeon):
             self.z = new_z
-
-        self.update_facing_direction(dx, dz)
 
     def check_collision(self, wx: float, wz: float, dungeon: Any) -> bool:
         vx, vy, vz = dungeon.voxel_scale
@@ -195,7 +204,14 @@ class Player:
 
         return False
 
-    def render_iso_2d(self, view, dungeon, screen_w: int, screen_h: int) -> None:
+    def render_iso_2d(
+        self,
+        view,
+        dungeon,
+        screen_w: int,
+        screen_h: int,
+        shader: ShaderProgram | None = None,
+    ) -> None:
         texture_id = self.sprite_loader.get_current_texture_id()
         if texture_id is None:
             return
@@ -251,6 +267,13 @@ class Player:
         glBindTexture(GL_TEXTURE_2D, texture_id)
         glColor4f(1.0, 1.0, 1.0, 1.0)
 
+        if shader is not None:
+            shader.use()
+            shader.set_uniform_1i("u_texture", 0)
+            shader.set_uniform_4f("u_tint", 1.0, 1.0, 1.0, 1.0)
+        else:
+            glUseProgram(0)
+
         glBegin(GL_QUADS)
         glTexCoord2f(u0, v0)
         glVertex2f(left, top)
@@ -269,5 +292,8 @@ class Player:
         glMatrixMode(GL_PROJECTION)
         glPopMatrix()
         glMatrixMode(GL_MODELVIEW)
+
+        if shader is not None:
+            shader.stop()
 
         glPopAttrib()

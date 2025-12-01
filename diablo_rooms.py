@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Sequence
+
+from classic_dungeon import DOOR_HORIZONTAL_ID, DOOR_VERTICAL_ID
+
+
+@dataclass(frozen=True)
+class Doorway:
+    x: int
+    y: int
+    direction: str  # "N", "S", "E", "W"
+
+
+@dataclass
+class RoomTemplate:
+    """
+    Reusable Diablo L1 room template expressed as raw tile IDs.
+
+    - tiles[y][x] stores the Diablo tile ID for the local cell.
+    - doorways encode which edges can connect to halls/corridors.
+    """
+
+    name: str
+    width: int
+    height: int
+    tiles: List[List[int]]
+    doorways: List[Doorway]
+
+    def clone(self) -> "RoomTemplate":
+        """Deep copy helper so templates can be reused safely."""
+        return RoomTemplate(
+            name=self.name,
+            width=self.width,
+            height=self.height,
+            tiles=[row[:] for row in self.tiles],
+            doorways=list(self.doorways),
+        )
+
+
+def _blank_grid(width: int, height: int, fill: int = 2) -> List[List[int]]:
+    return [[fill for _ in range(width)] for _ in range(height)]
+
+
+def _set_tile(grid: List[List[int]], x: int, y: int, tile_id: int, skip_if: int | None = None) -> None:
+    if skip_if is not None and grid[y][x] == skip_if:
+        return
+    grid[y][x] = tile_id
+
+
+def build_chamber(top: bool, bottom: bool, left: bool, right: bool) -> RoomTemplate:
+    """
+    Recreate DRLG_L5GChamber behavior in local space.
+
+    The chamber occupies a 12x12 footprint with a 10x10 walkable core.
+    """
+
+    size = 12
+    grid = _blank_grid(size, size, fill=2)  # solid walls around the perimeter
+    doorways: List[Doorway] = []
+
+    # Interior floors
+    for y in range(1, 11):
+        for x in range(1, 11):
+            grid[y][x] = 13
+
+    # Inner pylons / accents
+    for x in (4, 7):
+        for y in (4, 7):
+            grid[y][x] = 15
+
+    if top:
+        _set_tile(grid, 2, 0, 12)
+        _set_tile(grid, 3, 0, 12)
+        _set_tile(grid, 4, 0, 3)
+        _set_tile(grid, 7, 0, 9)
+        _set_tile(grid, 8, 0, 12)
+        _set_tile(grid, 9, 0, 2)
+        doorways.extend([Doorway(4, 0, "N"), Doorway(7, 0, "N")])
+
+    if bottom:
+        y = size - 1
+        _set_tile(grid, 2, y, 10)
+        _set_tile(grid, 3, y, 12)
+        _set_tile(grid, 4, y, 8)
+        _set_tile(grid, 7, y, 5)
+        _set_tile(grid, 8, y, 12)
+        _set_tile(grid, 9, y, 21, skip_if=4)
+        doorways.extend([Doorway(4, y, "S"), Doorway(7, y, "S")])
+
+    if left:
+        _set_tile(grid, 0, 2, 11)
+        _set_tile(grid, 0, 3, 11)
+        _set_tile(grid, 0, 4, 3)
+        _set_tile(grid, 0, 7, 8)
+        _set_tile(grid, 0, 8, 11)
+        _set_tile(grid, 0, 9, 1)
+        doorways.extend([Doorway(0, 4, "W"), Doorway(0, 7, "W")])
+
+    if right:
+        x = size - 1
+        _set_tile(grid, x, 2, 14)
+        _set_tile(grid, x, 3, 11)
+        _set_tile(grid, x, 4, 9)
+        _set_tile(grid, x, 7, 5)
+        _set_tile(grid, x, 8, 11)
+        _set_tile(grid, x, 9, 21, skip_if=4)
+        doorways.extend([Doorway(x, 4, "E"), Doorway(x, 7, "E")])
+
+    flags = "".join(ch for ch, enabled in zip("TBLR", (top, bottom, left, right)) if enabled) or "NONE"
+    return RoomTemplate(
+        name=f"L1_CHAMBER_{flags}",
+        width=size,
+        height=size,
+        tiles=grid,
+        doorways=doorways,
+    )
+
+
+def build_hall(orientation: str, length: int = 12) -> RoomTemplate:
+    """
+    Simplified DRLG_L5GHall approximation.
+
+    orientation: "H" (east-west) or "V" (north-south).
+    """
+
+    if orientation not in ("H", "V"):
+        raise ValueError("orientation must be 'H' or 'V'")
+
+    if orientation == "H":
+        height = 4
+        width = length
+        grid = _blank_grid(width, height, fill=12)
+        for y in (1, 2):
+            for x in range(width):
+                grid[y][x] = 13
+        grid[1][0] = DOOR_HORIZONTAL_ID
+        grid[2][0] = DOOR_HORIZONTAL_ID
+        grid[1][width - 1] = DOOR_VERTICAL_ID
+        grid[2][width - 1] = DOOR_VERTICAL_ID
+        doorways = [
+            Doorway(0, 1, "W"),
+            Doorway(0, 2, "W"),
+            Doorway(width - 1, 1, "E"),
+            Doorway(width - 1, 2, "E"),
+        ]
+        name = f"L1_HALL_H_{length}"
+    else:
+        width = 4
+        height = length
+        grid = _blank_grid(width, height, fill=11)
+        for y in range(height):
+            for x in (1, 2):
+                grid[y][x] = 13
+        grid[0][1] = DOOR_VERTICAL_ID
+        grid[0][2] = DOOR_VERTICAL_ID
+        grid[height - 1][1] = DOOR_HORIZONTAL_ID
+        grid[height - 1][2] = DOOR_HORIZONTAL_ID
+        doorways = [
+            Doorway(1, 0, "N"),
+            Doorway(2, 0, "N"),
+            Doorway(1, height - 1, "S"),
+            Doorway(2, height - 1, "S"),
+        ]
+        name = f"L1_HALL_V_{length}"
+
+    return RoomTemplate(name=name, width=width, height=height, tiles=grid, doorways=doorways)
+
+
+def stairs_up_template() -> RoomTemplate:
+    tiles = [
+        [0, 66, 6, 0],
+        [63, 64, 65, 0],
+        [0, 67, 68, 0],
+        [0, 0, 0, 0],
+    ]
+    return RoomTemplate(name="L1_STAIRS_UP", width=4, height=4, tiles=tiles, doorways=[])
+
+
+def stairs_down_template() -> RoomTemplate:
+    tiles = [
+        [62, 57, 58, 0],
+        [61, 59, 60, 0],
+        [0, 0, 0, 0],
+    ]
+    return RoomTemplate(name="L1_STAIRS_DOWN", width=4, height=3, tiles=tiles, doorways=[])
+
+
+def list_core_templates() -> Sequence[RoomTemplate]:
+    """
+    Convenience helper for quickly inspecting all base templates that will feed
+    the hybrid generator.
+    """
+
+    samples = [
+        build_chamber(top=True, bottom=True, left=False, right=False),
+        build_chamber(top=False, bottom=False, left=True, right=True),
+        build_hall("H"),
+        build_hall("V"),
+        stairs_up_template(),
+        stairs_down_template(),
+    ]
+    return samples
+
+
+def chamber_variants() -> Sequence[RoomTemplate]:
+    """Enumerate all 16 chamber configurations."""
+
+    variants: List[RoomTemplate] = []
+    for top in (False, True):
+        for bottom in (False, True):
+            for left in (False, True):
+                for right in (False, True):
+                    variants.append(build_chamber(top, bottom, left, right))
+    return variants
+
+
+def template_catalog() -> Dict[str, RoomTemplate]:
+    """
+    Return a dictionary keyed by template name for quick lookup inside the
+    upcoming hybrid generator.
+    """
+
+    catalog: Dict[str, RoomTemplate] = {}
+    for chamber in chamber_variants():
+        catalog[chamber.name] = chamber
+    for length in (12, 16):
+        catalog[f"L1_HALL_H_{length}"] = build_hall("H", length=length)
+        catalog[f"L1_HALL_V_{length}"] = build_hall("V", length=length)
+    catalog["L1_STAIRS_UP"] = stairs_up_template()
+    catalog["L1_STAIRS_DOWN"] = stairs_down_template()
+    return catalog

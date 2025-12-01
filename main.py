@@ -18,6 +18,10 @@ from dungeon_layout import DungeonGenerationConfig, DungeonLayout
 from hybrid_generator import HybridDungeonGenerator
 from perspective import IsometricCamera, ViewState
 from player import Player, SpriteLoader
+from map_overlay import draw_map_overlay
+from lighting import LightSource
+from fog_of_war import FogOfWar
+from shader_program import ShaderProgram, load_shader_program
 from sprite_atlas import SpriteAnimationSet, SpriteAtlas, load_sprite_atlas
 from tile_atlas import load_dungeon_atlas
 
@@ -90,7 +94,9 @@ def main():
     pygame.display.set_mode(screen_size, DOUBLEBUF | OPENGL)
     pygame.mouse.set_visible(True)
     pygame.event.set_grab(False)
+    script_dir = os.path.dirname(os.path.abspath(__file__))
     init_opengl()
+    shader_program = _load_iso_sprite_shader(script_dir)
     SCREEN_WIDTH, SCREEN_HEIGHT = screen_size
 
     gen_mode = os.environ.get("DUNGEON_GEN_MODE", "hybrid").lower()
@@ -100,7 +106,7 @@ def main():
     adapted = build_voxel_dungeon_from_classic(layout, height=3, voxel_scale=voxel_scale)
     dungeon = _build_runtime_dungeon(adapted, layout)
 
-    atlas_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Assets", "tile_atlas.png")
+    atlas_path = os.path.join(script_dir, "Assets", "tile_atlas.png")
     atlas = load_dungeon_atlas(load_texture, atlas_path)
 
     animation_defs = {
@@ -108,17 +114,28 @@ def main():
         "walk": ("player_atlas_walk.png", 8),
         "attack": ("player_atlas_attack.png", 18),
     }
-    player_direction_order: tuple[str, ...] = (
-        "W",
-        "SW",
-        "S",
-        "NW",
-        "N",
-        "NE",
-        "E",
-        "SE",
-    )
-    script_dir = os.path.dirname(os.path.abspath(__file__))
+    state_direction_orders: dict[str, tuple[str, ...]] = {
+        "idle": (
+            "S",
+            "SW",
+            "W",
+            "NW",
+            "N",
+            "NE",
+            "E",
+            "SE",
+        ),
+        "walk": (
+            "S",
+            "SW",
+            "W",
+            "NW",
+            "N",
+            "NE",
+            "E",
+            "SE",
+        ),
+    }
     player_states: dict[str, SpriteAtlas] = {}
     for state, (filename, frames) in animation_defs.items():
         image_path = os.path.join(script_dir, "Assets", filename)
@@ -129,7 +146,7 @@ def main():
             image_path,
             frames_per_direction=frames,
             row_padding=1,
-            direction_order=player_direction_order,
+            direction_order=state_direction_orders.get(state),
         )
 
     sprite_set = SpriteAnimationSet(states=player_states, default_state="idle")
@@ -154,8 +171,6 @@ def main():
         player_z,
         sprite_loader,
         iso_tile_width=atlas.tile_w,
-        sprite_width_tiles=(0.85 / 3.0) * 1.25,
-        sprite_height_tiles=(2.1 / 3.0) * 1.25,
     )
 
     view = ViewState(
@@ -172,9 +187,12 @@ def main():
     )
     camera.set_projection(SCREEN_WIDTH, SCREEN_HEIGHT)
 
+    fog_of_war = FogOfWar.create(layout.width, layout.height)
+
     clock = pygame.time.Clock()
     running = True
     move_speed = 8.0
+    map_overlay_enabled = False
 
     while running:
         dt = clock.tick(60) / 1000.0
@@ -182,8 +200,11 @@ def main():
         for event in pygame.event.get():
             if event.type == QUIT:
                 running = False
-            elif event.type == KEYDOWN and event.key == K_ESCAPE:
-                running = False
+            elif event.type == KEYDOWN:
+                if event.key == K_ESCAPE:
+                    running = False
+                elif event.key == K_TAB and not getattr(event, "repeat", False):
+                    map_overlay_enabled = not map_overlay_enabled
 
         keys = pygame.key.get_pressed()
         input_x = 0.0
@@ -198,7 +219,28 @@ def main():
         if keys[K_w]:
             input_y -= 1.0
 
-        is_moving = bool(input_x or input_y)
+        direction_input: str | None = None
+        if input_x != 0.0 or input_y != 0.0:
+            if input_x > 0.0:
+                if input_y < 0.0:
+                    direction_input = "NE"
+                elif input_y > 0.0:
+                    direction_input = "SE"
+                else:
+                    direction_input = "E"
+            elif input_x < 0.0:
+                if input_y < 0.0:
+                    direction_input = "NW"
+                elif input_y > 0.0:
+                    direction_input = "SW"
+                else:
+                    direction_input = "W"
+            else:
+                direction_input = "N" if input_y < 0.0 else "S"
+
+        player.set_input_direction(direction_input)
+
+        is_moving = direction_input is not None
         if is_moving:
             world_dx = input_x + input_y
             world_dz = -input_x + input_y
@@ -216,15 +258,59 @@ def main():
         player.is_moving = is_moving
         sprite_loader.update(dt, is_moving)
 
-        view.tile_x = player.x / vx
-        view.tile_y = player.z / vz
+        player_tile_x = player.x / vx
+        player_tile_z = player.z / vz
+        fog_of_war.reveal(player_tile_x, player_tile_z, radius=7.5)
+        view.tile_x = player_tile_x
+        view.tile_y = player_tile_z
         camera.apply(view, target_y=0.0)
+
+        iso_lights = [
+            LightSource(
+                x=player_tile_x,
+                z=player_tile_z,
+                radius=8.0,
+                intensity=1.0,
+                falloff=1.5,
+            )
+        ]
 
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE, (0.9, 0.9, 0.9, 1.0))
 
-        draw_dungeon_iso_2d(dungeon, atlas, view, SCREEN_WIDTH, SCREEN_HEIGHT)
-        player.render_iso_2d(view, dungeon, SCREEN_WIDTH, SCREEN_HEIGHT)
+        draw_dungeon_iso_2d(
+            dungeon,
+            atlas,
+            view,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            shader=shader_program,
+            draw_occluders_only=False,
+            lights=iso_lights,
+            ambient_light=0.2,
+            player_tile=(player_tile_x, player_tile_z),
+        )
+        player.render_iso_2d(view, dungeon, SCREEN_WIDTH, SCREEN_HEIGHT, shader=shader_program)
+        draw_dungeon_iso_2d(
+            dungeon,
+            atlas,
+            view,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            shader=shader_program,
+            draw_occluders_only=True,
+            lights=iso_lights,
+            ambient_light=0.2,
+            player_tile=(player_tile_x, player_tile_z),
+        )
+        if map_overlay_enabled:
+            draw_map_overlay(
+                dungeon,
+                (player_tile_x, player_tile_z),
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT,
+                fog=fog_of_war,
+            )
 
         pygame.display.flip()
 
@@ -258,6 +344,25 @@ def _build_runtime_dungeon(adapted: dict, layout: DungeonLayout) -> RuntimeDunge
         dungeon_size=adapted["dungeon_size"],
         layout=layout,
     )
+
+
+def _load_iso_sprite_shader(script_dir: str) -> ShaderProgram | None:
+    shader_dir = os.path.join(script_dir, "Assets", "shaders")
+    vertex_path = os.path.join(shader_dir, "iso_sprite.vert")
+    fragment_path = os.path.join(shader_dir, "iso_sprite.frag")
+
+    if not os.path.exists(vertex_path) or not os.path.exists(fragment_path):
+        print(f"[shader] Missing iso shader sources in {shader_dir}")
+        return None
+
+    uniform_names = ("u_texture", "u_tint")
+    try:
+        shader = load_shader_program("iso_sprite", vertex_path, fragment_path, uniform_names)
+        print(f"[shader] Loaded iso sprite shader (program={shader.program_id})")
+        return shader
+    except Exception as exc:
+        print(f"[shader] Failed to load iso sprite shader: {exc}")
+        return None
 
 
 def _debug_print_hybrid_metadata(metadata: dict) -> None:
