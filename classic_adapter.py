@@ -13,13 +13,7 @@ def build_voxel_dungeon_from_classic(
     height: int,
     voxel_scale: tuple[float, float, float],
 ) -> dict[str, Any]:
-    """
-    Convert a DungeonLayout into a render-ready structure:
-        - grid: 3D voxel grid [y][z][x] with movement categories ("FLOOR", "DOOR", etc.)
-        - tile_keys: 2D sprite-key map [z][x] for rendering
-        - edge_map / wall_slots: carried over from layout
-        - voxel_scale, dungeon_size: passthrough metadata
-    """
+    """Convert a DungeonLayout into the render-ready voxel structure."""
     width, depth = classic.width, classic.height
 
     grid: list[list[list[Any]]] = [

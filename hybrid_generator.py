@@ -12,13 +12,8 @@ from classic_dungeon import (
     STAIRS_DOWN_PIECE_D_ID,
 )
 from dungeon_layout import DungeonGenerationConfig, DungeonLayout, TileType
-from diablo_rooms import RoomTemplate
+from diablo_rooms import RoomTemplate, end_room_prefab, simple_prefabs, start_room_prefab
 from diablo_tiles import describe_tile
-from simple_prefabs import (
-    end_room_prefab,
-    simple_prefabs,
-    start_room_prefab,
-)
 
 START_STAIR_TILE_IDS = {57, 58, 59, 60}
 END_STAIR_TILE_IDS = {
@@ -115,7 +110,7 @@ class HybridDungeonGenerator:
     Simplified generator that tiles a handful of SimpleDungeons prefabs.
 
     The goal is to keep a small, predictable dungeon footprint until the
-    Diablo hybrid logic is ready again. Start and end rooms come from the
+    legacy hybrid logic is ready again. Start and end rooms come from the
     dedicated prefabs, while one or two filler rooms are sampled from the
     simple_prefabs() catalog.
     """

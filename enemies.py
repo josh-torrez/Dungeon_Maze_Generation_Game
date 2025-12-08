@@ -93,6 +93,13 @@ class Enemy:
     sprite_width_tiles: float = 0.78
     sprite_height_tiles: float = 1.55
     _last_direction: str = "S"
+    attack_animation_duration: float = 0.55
+    attack_animation_timer: float = 0.0
+    hit_animation_duration: float = 0.35
+    hit_animation_timer: float = 0.0
+    death_animation_duration: float = 1.4
+    death_animation_timer: float = 0.0
+    death_animation_started: bool = False
 
     def __post_init__(self) -> None:
         if self.health is None:
@@ -105,12 +112,32 @@ class Enemy:
     def is_alive(self) -> bool:
         return self.health is not None and self.health > 0.0
 
+    def should_render(self) -> bool:
+        return self.is_alive() or self.death_animation_timer > 0.0
+
     def tile_position(self, dungeon) -> tuple[float, float]:
         vx, _, vz = dungeon.voxel_scale
         return self.x / vx, self.z / vz
 
+    def apply_damage(self, amount: float) -> float:
+        if self.health is None or self.health <= 0.0:
+            return 0.0
+        self.health = max(0.0, self.health - max(0.0, amount))
+        if self.health <= 0.0:
+            self.state = "dead"
+            self._begin_death_animation()
+        else:
+            self._trigger_hit_animation()
+        return self.health
+
     def update(self, dt: float, player_pos: tuple[float, float], dungeon) -> None:
+        self.attack_animation_timer = max(0.0, self.attack_animation_timer - dt)
+        self.hit_animation_timer = max(0.0, self.hit_animation_timer - dt)
+        if self.death_animation_timer > 0.0:
+            self.death_animation_timer = max(0.0, self.death_animation_timer - dt)
+
         if not self.is_alive():
+            self._animate(dt, False, None)
             return
         self.just_attacked = False
         self.attack_timer = max(0.0, self.attack_timer - dt)
@@ -172,15 +199,14 @@ class Enemy:
 
         self.state = "moving" if is_moving else "idle"
 
-        attacked = False
         if distance <= self.archetype.attack_range and self.attack_timer <= 0.0:
             self.attack_timer = self.archetype.attack_cooldown
             self.state = "attacking"
             self.just_attacked = True
-            attacked = True
             is_moving = False
+            self._start_attack_animation()
 
-        self._animate(dt, is_moving and not attacked, facing_hint)
+        self._animate(dt, is_moving, facing_hint)
 
     def _update_idle(self, dt: float, dungeon) -> None:
         if self.wander_target is None:
@@ -247,19 +273,56 @@ class Enemy:
     def _animate(self, dt: float, is_moving: bool, facing_hint: tuple[float, float] | None) -> None:
         if self.sprite_loader is None:
             return
-        desired_state = "walk" if is_moving else "idle"
-        if self.state == "attacking":
-            desired_state = "idle"
-        self.sprite_loader.set_state(desired_state)
-        direction = None
         if facing_hint is not None:
             direction = _direction_from_vector(facing_hint[0], facing_hint[1])
-        if direction:
-            self.sprite_loader.set_direction(direction)
-            self._last_direction = direction
+            if direction:
+                self.sprite_loader.set_direction(direction)
+                self._last_direction = direction
         elif self._last_direction:
             self.sprite_loader.set_direction(self._last_direction)
+
+        if not self.is_alive():
+            if not self.death_animation_started:
+                self._begin_death_animation()
+            self.sprite_loader.update(dt, False)
+            return
+
+        if self.hit_animation_timer > 0.0:
+            if self.sprite_loader.get_state() != "get_hit":
+                self.sprite_loader.set_state("get_hit")
+            self.sprite_loader.update(dt, False)
+            return
+
+        if self.attack_animation_timer > 0.0:
+            if self.sprite_loader.get_state() != "attack":
+                self.sprite_loader.set_state("attack")
+            self.sprite_loader.update(dt, False)
+            return
+
+        desired_state = "walk" if is_moving else "idle"
+        if self.sprite_loader.get_state() != desired_state:
+            self.sprite_loader.set_state(desired_state)
         self.sprite_loader.update(dt, is_moving)
+
+    def _start_attack_animation(self) -> None:
+        self.attack_animation_timer = self.attack_animation_duration
+        self.hit_animation_timer = 0.0
+        if self.sprite_loader:
+            self.sprite_loader.set_state("attack", reset=True)
+
+    def _trigger_hit_animation(self) -> None:
+        self.hit_animation_timer = self.hit_animation_duration
+        self.attack_animation_timer = 0.0
+        if self.sprite_loader:
+            self.sprite_loader.set_state("get_hit", reset=True)
+
+    def _begin_death_animation(self) -> None:
+        self.attack_animation_timer = 0.0
+        self.hit_animation_timer = 0.0
+        self.death_animation_timer = max(self.death_animation_timer, self.death_animation_duration)
+        if not self.death_animation_started and self.sprite_loader:
+            self.sprite_loader.set_state("die", reset=True, hold_last_frame=True)
+            self.death_animation_started = True
 
 
 def _direction_from_vector(dx: float, dz: float) -> str | None:
@@ -300,7 +363,7 @@ def render_enemies_iso(
     highlight_enemy: Enemy | None = None,
     highlight_shader: ShaderProgram | None = None,
 ) -> None:
-    alive = [enemy for enemy in enemies if enemy.is_alive()]
+    alive = [enemy for enemy in enemies if enemy.should_render()]
     if not alive:
         return
 
@@ -507,8 +570,8 @@ def _enemy_screen_rect(
     return left, top, right, bottom, tx, tz
 
 
-def diablo_enemy_roster() -> dict[str, EnemyArchetype]:
-    """Return the default Diablo-inspired roster."""
+def enemy_list() -> dict[str, EnemyArchetype]:
+    """Return the default enemy roster."""
     return {
         "skeleton_axe": EnemyArchetype(
             key="skeleton_axe",
@@ -575,7 +638,7 @@ ENEMY_SHEET_STATE_ORDER: tuple[str, ...] = (
 # Default fallback per-state animations (uses player sheets) when a character-specific sheet
 # is unavailable.
 DEFAULT_ENEMY_ANIMATIONS: dict[str, tuple[str, int, int]] = {
-    "idle": ("sprite_atlas_idle.png", 8, 1),
+    "idle": ("player_atlas_idle.png", 8, 1),
     "walk": ("player_atlas_walk.png", 8, 1),
 }
 
@@ -638,7 +701,7 @@ ENEMY_SPRITE_SHEETS: dict[str, dict] = {
 }
 
 
-def spawn_diablo_enemies_in_rooms(
+def spawn_enemies_in_rooms(
     roster: dict[str, EnemyArchetype],
     dungeon,
     layout: DungeonLayout,
@@ -646,6 +709,7 @@ def spawn_diablo_enemies_in_rooms(
     rng_seed: int | None = None,
     sprite_sets: dict[str, SpriteAnimationSet] | None = None,
     ensure_start_pack: bool = True,
+    desired_population: float | None = None,
 ) -> list[Enemy]:
     metadata = getattr(layout, "metadata", {}) or {}
     rooms = list(metadata.get("rooms") or [])
@@ -655,6 +719,8 @@ def spawn_diablo_enemies_in_rooms(
     rng = random.Random(rng_seed if rng_seed is not None else metadata.get("seed"))
 
     enemies: list[Enemy] = []
+    total_spawned = 0
+    target_population = desired_population or 0
     if room_pool:
         group_count = max(3, min(len(room_pool), int(len(room_pool) * 0.7)))
         chosen_rooms = rng.sample(room_pool, k=group_count)
@@ -665,10 +731,15 @@ def spawn_diablo_enemies_in_rooms(
             rng.shuffle(spawn_tiles)
             base = max(2, int(len(spawn_tiles) * 0.2))
             spawn_count = min(len(spawn_tiles), base + rng.randint(1, 3))
+            if target_population > 0 and total_spawned + spawn_count > target_population:
+                spawn_count = max(0, int(target_population - total_spawned))
             idle_radius = _room_idle_radius(room, dungeon)
             for tile in spawn_tiles[:spawn_count]:
                 archetype = _choose_archetype(roster, rng)
                 enemies.append(_spawn_enemy_at_tile(archetype, tile, dungeon, idle_radius, sprite_sets))
+            total_spawned += spawn_count
+            if target_population > 0 and total_spawned >= target_population:
+                break
 
     if ensure_start_pack and spawn_tile:
         enemies.extend(
@@ -756,7 +827,7 @@ def _spawn_enemy_at_tile(
         sprite_set = sprite_sets.get(archetype.key) or sprite_sets.get("default")
         if sprite_set is not None:
             sprite_loader = SpriteLoader(sprite_set, frames_per_second=18.0, max_tick=1.0 / 90.0)
-    return Enemy(
+    enemy = Enemy(
         archetype=archetype,
         x=world_x,
         z=world_z,
@@ -764,6 +835,8 @@ def _spawn_enemy_at_tile(
         idle_radius=idle_radius,
         sprite_loader=sprite_loader,
     )
+    _sync_enemy_animation_durations(enemy)
+    return enemy
 
 
 def _spawn_pack_near_tile(
@@ -799,6 +872,27 @@ def _spawn_pack_near_tile(
         enemy.idle_anchor = (enemy.x, enemy.z)
         enemies.append(enemy)
     return enemies
+
+
+def _sync_enemy_animation_durations(enemy: Enemy) -> None:
+    loader = enemy.sprite_loader
+    if loader is None:
+        return
+
+    def _state_duration(state: str, fallback: float) -> float:
+        try:
+            atlas = loader.animations.atlas(state)
+        except KeyError:
+            return fallback
+        direction = loader.current_direction if loader.current_direction in atlas.directions else atlas.default_direction
+        frames = atlas.frame_count(direction)
+        if frames <= 0:
+            return fallback
+        return frames * loader.frame_duration
+
+    enemy.attack_animation_duration = _state_duration("attack", enemy.attack_animation_duration)
+    enemy.hit_animation_duration = _state_duration("get_hit", enemy.hit_animation_duration)
+    enemy.death_animation_duration = _state_duration("die", enemy.death_animation_duration)
 
 
 def _find_walkable_tile(layout: DungeonLayout, tx: int, tz: int, max_radius: int = 6) -> tuple[int, int]:

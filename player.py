@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Tuple
-
 import math
+from dataclasses import dataclass
+from typing import Any, Sequence, Tuple, TYPE_CHECKING
+
 from OpenGL.GL import *
 
 from perspective import DIABLO_ISO_ASPECT, iso_half_extents
 from shader_program import ShaderProgram
 from sprite_atlas import SpriteAtlas, SpriteAnimationSet
 
-
-# ====================================================
-#   SPRITE LOADER
-# ====================================================
+if TYPE_CHECKING:
+    from enemies import Enemy
 
 
 class SpriteLoader:
@@ -41,6 +39,7 @@ class SpriteLoader:
 
         self.current_state: str = animations.default_state
         self.current_direction: str = self._current_atlas().default_direction
+        self.hold_last_frame: bool = False
 
     def _current_atlas(self) -> SpriteAtlas:
         return self.animations.atlas(self.current_state)
@@ -48,9 +47,13 @@ class SpriteLoader:
     def get_state(self) -> str:
         return self.current_state
 
-    def set_state(self, state: str, reset: bool = False) -> None:
+    def set_state(self, state: str, reset: bool = False, hold_last_frame: bool = False) -> None:
         resolved = self.animations.resolve_state(state)
+        self.hold_last_frame = hold_last_frame
         if resolved == self.current_state:
+            if reset:
+                self.animation_time = 0.0
+                self.current_frame = 0
             return
         self.current_state = resolved
         atlas = self._current_atlas()
@@ -82,10 +85,21 @@ class SpriteLoader:
             self.current_frame = 0
             return
 
+        if self.hold_last_frame and self.current_frame >= frame_count - 1:
+            return
+
         self.animation_time += dt
         while self.animation_time >= self.frame_duration:
             self.animation_time -= self.frame_duration
-            self.current_frame = (self.current_frame + 1) % frame_count
+            if self.hold_last_frame:
+                if self.current_frame < frame_count - 1:
+                    self.current_frame += 1
+                if self.current_frame >= frame_count - 1:
+                    self.current_frame = frame_count - 1
+                    self.animation_time = 0.0
+                    break
+            else:
+                self.current_frame = (self.current_frame + 1) % frame_count
 
     def get_current_uv(self) -> Tuple[float, float, float, float]:
         frame = self._current_atlas().get_frame(self.current_direction, self.current_frame)
@@ -96,10 +110,9 @@ class SpriteLoader:
     def get_current_texture_id(self) -> int | None:
         return self._current_atlas().texture_id
 
-
-# ====================================================
-#   PLAYER
-# ====================================================
+    def get_frame_pixel_size(self) -> tuple[int, int]:
+        atlas = self._current_atlas()
+        return atlas.frame_width, atlas.frame_height
 
 
 @dataclass
@@ -112,16 +125,32 @@ class Player:
     iso_aspect: float = DIABLO_ISO_ASPECT
     sprite_width_tiles: float = 0.8
     sprite_height_tiles: float = 1.6
+    base_sprite_pixel_width: float = 96.0
+    base_sprite_pixel_height: float = 96.0
     idle_face_delay_frames: int = 8
+    max_health: float = 100.0
+    health: float = 100.0
+    attack_damage: tuple[int, int] = (6, 10)
+    attack_radius: float = 8.0
+    attack_cooldown: float = 0.6
+    attack_animation_time: float = 0.32
+    hit_animation_time: float = 0.4
+    attack_timer: float = 0.0
+    attack_animation_timer: float = 0.0
+    hit_animation_timer: float = 0.0
+    special_resource_max: float = 3.0
+    special_resource: float = 3.0
+    special_regen_rate: float = 0.15
+    special_cost: float = 1.0
 
     COLLISION_PADDING: float = 0.30
 
     is_moving: bool = False
     _idle_counter: int = 0
     _last_direction: str = "S"
+    invincible: bool = False
 
     def update_facing_direction(self, dx: float, dz: float) -> None:
-        """Map world movement (dx, dz) to screen-space diamond facings."""
         if dx == 0.0 and dz == 0.0:
             return
 
@@ -135,23 +164,25 @@ class Player:
             angle += 360.0
 
         if 337.5 <= angle or angle < 22.5:
-            direction = "E"
+            direction = "W"
         elif 22.5 <= angle < 67.5:
-            direction = "NE"
+            direction = "NW"
         elif 67.5 <= angle < 112.5:
             direction = "N"
         elif 112.5 <= angle < 157.5:
-            direction = "NW"
+            direction = "NE"
         elif 157.5 <= angle < 202.5:
-            direction = "W"
+            direction = "E"
         elif 202.5 <= angle < 247.5:
-            direction = "SW"
+            direction = "SE"
         elif 247.5 <= angle < 292.5:
             direction = "S"
         else:
-            direction = "SE"
+            direction = "SW"
 
         self.sprite_loader.set_direction(direction)
+        self._last_direction = direction
+        self._idle_counter = self.idle_face_delay_frames
 
     def set_input_direction(self, direction: str | None) -> None:
         if direction:
@@ -165,19 +196,105 @@ class Player:
             if self._idle_counter >= self.idle_face_delay_frames:
                 self.sprite_loader.set_direction(self._last_direction)
 
-    def move(self, dx: float, dz: float, dungeon: Any) -> None:
-        # Move in X
+    def move(self, dx: float, dz: float, dungeon: Any, enemies: Sequence["Enemy"] | None = None) -> None:
         new_x = self.x + dx
-        if not self.check_collision(new_x, self.z, dungeon):
+        if not self.check_collision(new_x, self.z, dungeon) and not self._collides_with_enemies(new_x, self.z, enemies):
             self.x = new_x
 
-        # Move in Z
         new_z = self.z + dz
-        if not self.check_collision(self.x, new_z, dungeon):
+        if not self.check_collision(self.x, new_z, dungeon) and not self._collides_with_enemies(self.x, new_z, enemies):
             self.z = new_z
 
     def check_collision(self, wx: float, wz: float, dungeon: Any) -> bool:
         return collides_with_world(wx, wz, dungeon, padding=self.COLLISION_PADDING)
+
+    def _collides_with_enemies(
+        self,
+        wx: float,
+        wz: float,
+        enemies: Sequence["Enemy"] | None,
+    ) -> bool:
+        if not enemies:
+            return False
+        my_radius = self.COLLISION_PADDING * 0.95
+        for enemy in enemies:
+            if enemy is None or not enemy.is_alive():
+                continue
+            enemy_radius = getattr(enemy, "collision_padding", 0.28)
+            distance = math.hypot(enemy.x - wx, enemy.z - wz)
+            if distance < my_radius + enemy_radius:
+                return True
+        return False
+
+    def tick_combat_timers(self, dt: float) -> None:
+        if self.attack_timer > 0.0:
+            self.attack_timer = max(0.0, self.attack_timer - dt)
+        if self.attack_animation_timer > 0.0:
+            self.attack_animation_timer = max(0.0, self.attack_animation_timer - dt)
+        if self.hit_animation_timer > 0.0:
+            self.hit_animation_timer = max(0.0, self.hit_animation_timer - dt)
+        self.regen_special_resource(dt)
+
+    def can_attack(self) -> bool:
+        return (
+            self.attack_timer <= 0.0
+            and not self.is_hit_animating()
+            and self.is_alive()
+            and not self.is_moving
+        )
+
+    def start_attack_animation(self) -> None:
+        self.attack_timer = self.attack_cooldown
+        self.attack_animation_timer = self.attack_animation_time
+        self.sprite_loader.set_state("attack", reset=True)
+
+    def is_attack_animating(self) -> bool:
+        return self.attack_animation_timer > 0.0
+
+    def is_hit_animating(self) -> bool:
+        return self.hit_animation_timer > 0.0
+
+    def trigger_hit_reaction(self) -> None:
+        if not self.is_alive():
+            return
+        self.hit_animation_timer = self.hit_animation_time
+        self.attack_animation_timer = 0.0
+        self.sprite_loader.set_state("hit", reset=True)
+
+    def apply_damage(self, amount: float) -> None:
+        if self.invincible:
+            return
+        amount = max(0.0, amount)
+        if amount <= 0.0:
+            return
+        self.health = max(0.0, self.health - amount)
+        if self.health > 0.0:
+            self.trigger_hit_reaction()
+
+    def heal(self, amount: float) -> None:
+        amount = max(0.0, amount)
+        if amount <= 0.0:
+            return
+        self.health = min(self.max_health, self.health + amount)
+
+    def regen_special_resource(self, dt: float) -> None:
+        if self.special_resource < self.special_resource_max:
+            self.special_resource = min(
+                self.special_resource_max,
+                self.special_resource + self.special_regen_rate * dt,
+            )
+
+    def has_special_charge(self) -> bool:
+        return self.special_resource >= self.special_cost
+
+    def consume_special_charge(self) -> bool:
+        if not self.has_special_charge():
+            return False
+        self.special_resource -= self.special_cost
+        return True
+
+    def is_alive(self) -> bool:
+        return self.health > 0.0
 
     def render_iso_2d(
         self,
@@ -211,8 +328,13 @@ class Player:
         sx = center_sx + (dx - dz) * half_w
         sy = center_sy + (dx + dz) * half_h
 
-        sprite_w = tile_w * self.sprite_width_tiles
-        sprite_h = tile_h * self.sprite_height_tiles
+        frame_w, frame_h = self.sprite_loader.get_frame_pixel_size()
+        base_w = self.base_sprite_pixel_width if self.base_sprite_pixel_width > 0 else 1.0
+        base_h = self.base_sprite_pixel_height if self.base_sprite_pixel_height > 0 else 1.0
+        width_scale = frame_w / base_w
+        height_scale = frame_h / base_h
+        sprite_w = tile_w * self.sprite_width_tiles * width_scale
+        sprite_h = tile_h * self.sprite_height_tiles * height_scale
 
         left = sx - sprite_w / 2.0
         right = sx + sprite_w / 2.0
@@ -276,9 +398,6 @@ class Player:
 
 
 def collides_with_world(wx: float, wz: float, dungeon: Any, padding: float = 0.30) -> bool:
-    """
-    Shared collision helper that treats solid walls, stairs, and void tiles as blocking.
-    """
     vx, _, vz = dungeon.voxel_scale
     nx, _, nz = dungeon.dungeon_size
     grid_y = 0
@@ -299,6 +418,8 @@ def collides_with_world(wx: float, wz: float, dungeon: Any, padding: float = 0.3
         if cell is None or cell in ("WALL", "WALL_L", "WALL_R", "VOID", "STAIRS"):
             return True
     return False
+
+
 OCCLUDER_CELLS = {"WALL", "WALL_L", "WALL_R"}
 DOWN_STAIRS_KEYS = {
     "l1_stairs_down_piece_a",
@@ -318,6 +439,8 @@ def _is_down_stair_tile(dungeon, tx: int, tz: int) -> bool:
     if not (0 <= tx < len(row)):
         return False
     return row[tx] in DOWN_STAIRS_KEYS
+
+
 def _wall_fade_alpha(
     tx: float,
     tz: float,

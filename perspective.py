@@ -13,21 +13,14 @@ from OpenGL.GL import (
     GL_MODELVIEW,
 )
 
-# Diablo ScrollRT renders 2:1 isometric diamonds (tile width 64px, height 32px).
-# These numbers come straight from devilution's defs.h so we can keep the
-# modern renderer pinned to the same projection.
+# Base 2:1 isometric tile dimensions.
 DIABLO_BASE_TILE_WIDTH = 64.0
 DIABLO_BASE_TILE_HEIGHT = 32.0
 DIABLO_ISO_ASPECT = DIABLO_BASE_TILE_HEIGHT / DIABLO_BASE_TILE_WIDTH
 
 
 def iso_tile_height(tile_width_pixels: float, iso_aspect: float = DIABLO_ISO_ASPECT) -> float:
-    """
-    Return the on-screen height (in pixels) of an isometric tile footprint.
-
-    `tile_width_pixels` is whatever resolution the atlas uses (HD atlases simply
-    scale Diablo's 64px base); iso_aspect defaults to the ScrollRT ratio of 0.5.
-    """
+    """Return the on-screen height of an isometric tile footprint."""
     return tile_width_pixels * iso_aspect
 
 
@@ -35,49 +28,21 @@ def iso_half_extents(
     tile_width_pixels: float,
     iso_aspect: float = DIABLO_ISO_ASPECT,
 ) -> Tuple[float, float]:
-    """
-    Return (half_width_px, half_height_px) for Diablo's ScrollRT projection.
-    """
+    """Return (half_width_px, half_height_px) for the projection."""
     half_w = tile_width_pixels * 0.5
     half_h = iso_tile_height(tile_width_pixels, iso_aspect) * 0.5
     return half_w, half_h
 
 
-# ====================================================
-#   VIEW STATE (TILE-SPACE CAMERA CENTER)
-# ====================================================
-
 @dataclass
 class ViewState:
-    """
-    Camera center in tile coordinates.
-
-    tile_x, tile_y are "dungeon tile" coordinates, like Diablo's ViewX/ViewY.
-    We convert these to world XZ using the tile_size in the camera.
-    """
+    """Tile-space camera center."""
     tile_x: float = 0.0
     tile_y: float = 0.0
 
 
-# ====================================================
-#   SCROLLRT-STYLE ISOMETRIC CAMERA
-# ====================================================
-
 class IsometricCamera:
-    """
-    ScrollRT-style isometric orthographic camera.
-
-    Geometry:
-    - Orthographic projection
-    - Yaw = -45 degrees so world X/Z become a diamond on screen
-    - Pitch ~= 35.264 degrees (atan(1 / sqrt(2))) for a true 2:1 isometric
-
-    World model:
-    - Tiles live on the XZ plane (Y is up).
-    - Each tile is `tile_size` units wide and deep.
-    - Camera looks down with fixed yaw/pitch.
-    - We center the view on ViewState.tile_x/tile_y converted to world.
-    """
+    """Orthographic camera for the 2:1 isometric projection."""
 
     def __init__(
             self,
@@ -101,26 +66,14 @@ class IsometricCamera:
         self._screen_width = 1
         self._screen_height = 1
 
-    # ---------- tile <-> world helpers ----------
-
     def tile_to_world(self, tile_x: float, tile_y: float) -> Tuple[float, float]:
-        """
-        Convert tile coordinates (x, y) to world XZ coordinates.
-
-        We center the camera on the middle of the tile by adding +0.5.
-        """
+        """Convert tile coordinates to world XZ coordinates (tile center)."""
         world_x = (tile_x + 0.5) * self.tile_size
         world_z = (tile_y + 0.5) * self.tile_size
         return world_x, world_z
 
-    # ---------- projection ----------
-
     def set_projection(self, screen_width: int, screen_height: int) -> None:
-        """
-        Set an orthographic projection based on zoom_tiles and tile_size.
-
-        Call this once at startup and again on window resize.
-        """
+        """Set an orthographic projection based on zoom_tiles and tile_size."""
         self._screen_width = max(1, screen_width)
         self._screen_height = max(1, screen_height)
 
@@ -141,27 +94,17 @@ class IsometricCamera:
         )
         glMatrixMode(GL_MODELVIEW)
 
-    # ---------- view transform ----------
-
     def apply(self, view: ViewState, target_y: float = 0.0) -> None:
-        """
-        Apply the camera view transform for the current frame.
-
-        - view: tile-space center (ViewState)
-        - target_y: ground height in world units (usually 0)
-        """
+        """Apply the camera transform for the current frame."""
         center_x, center_z = self.tile_to_world(view.tile_x, view.tile_y)
 
         glMatrixMode(GL_MODELVIEW)
         glLoadIdentity()
 
-        # Camera position in world space
         cam_x = center_x
         cam_y = target_y + self.camera_height
         cam_z = center_z
 
-        # Standard OpenGL "camera" transform:
-        # rotate by NEGATIVE camera angles, then translate by NEGATIVE camera pos.
-        glRotatef(-self.pitch_deg, 1.0, 0.0, 0.0)  # look down
-        glRotatef(-self.yaw_deg,   0.0, 1.0, 0.0)  # yaw
+        glRotatef(-self.pitch_deg, 1.0, 0.0, 0.0)
+        glRotatef(-self.yaw_deg, 0.0, 1.0, 0.0)
         glTranslatef(-cam_x, -cam_y, -cam_z)

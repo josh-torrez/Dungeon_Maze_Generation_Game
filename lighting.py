@@ -6,12 +6,7 @@ from typing import Iterable, Sequence, Tuple
 
 @dataclass(frozen=True)
 class LightSource:
-    """
-    Simple Diablo-style falloff light.
-
-    x/z are expressed in tile coordinates so the renderer can evaluate light
-    intensity without extra conversions.
-    """
+    """Radial falloff light defined in tile coordinates."""
 
     x: float
     z: float
@@ -21,10 +16,7 @@ class LightSource:
 
 
 def light_signature(lights: Sequence[LightSource] | None) -> Tuple[Tuple[float, float, float, float, float], ...]:
-    """
-    Return a stable tuple signature (rounded) that can be used by caches to
-    detect when light parameters change between frames.
-    """
+    """Return a stable rounded tuple signature for caching."""
 
     if not lights:
         return ()
@@ -48,10 +40,7 @@ def sample_tile_light(
     tz: float,
     ambient: float = 0.1,
 ) -> float:
-    """
-    Approximate the light intensity for a tile center using simple radial
-    falloff. Returns a clamped value in [0, 1].
-    """
+    """Approximate tile light intensity using radial falloff."""
 
     intensity = ambient
     if lights:

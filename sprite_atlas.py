@@ -8,7 +8,7 @@ from typing import Dict, List, Sequence
 
 from PIL import Image
 
-# Matching Diablo's 8-way facings (S -> clockwise)
+# Default 8-way facing order (S -> clockwise)
 DEFAULT_DIRECTION_ORDER: Sequence[str] = (
     "S",
     "SW",
@@ -23,7 +23,7 @@ DEFAULT_DIRECTION_ORDER: Sequence[str] = (
 
 @dataclass(frozen=True)
 class SpriteFrame:
-    """Single frame inside the character sheet (caches UV + pixel bounds)."""
+    """Frame metadata (UVs and pixel bounds)."""
 
     direction: str
     index: int
@@ -36,7 +36,7 @@ class SpriteFrame:
 
 @dataclass
 class DirectionAnimation:
-    """All frames for one facing direction (mirrors Devilution's AnimStruct)."""
+    """Frames for a single facing direction."""
 
     direction: str
     frames: List[SpriteFrame]
@@ -44,12 +44,7 @@ class DirectionAnimation:
 
 @dataclass
 class SpriteAtlas:
-    """
-    Cache of sprite UVs for an animation sheet (single animation state).
-
-    Inspired by Devilution's Cel/CL2 caches where each direction keeps a pointer table,
-    we pre-compute UVs so gameplay code only chooses a frame index.
-    """
+    """Sprite UV cache for a single animation state."""
 
     texture_id: int
     image_size: tuple[int, int]
@@ -74,7 +69,7 @@ class SpriteAtlas:
 
 @dataclass
 class SpriteAnimationSet:
-    """Collection of named sprite atlases (idle/walk/attack, etc.)."""
+    """Named collection of sprite atlases."""
 
     states: Dict[str, SpriteAtlas]
     default_state: str = "idle"
@@ -102,9 +97,7 @@ def load_sprite_atlas(
     rows: int | None = None,
     row_padding: int = 0,
 ) -> SpriteAtlas:
-    """
-    Load the sprite atlas texture + cache UVs for every facing/frame.
-    """
+    """Load a sprite atlas and cache UVs for each direction/frame."""
 
     if direction_order is None:
         direction_order = DEFAULT_DIRECTION_ORDER
@@ -205,3 +198,57 @@ def _build_direction_cache(
         directions[direction] = DirectionAnimation(direction=direction, frames=frames)
 
     return directions
+
+
+def build_placeholder_sprite_atlas(
+    load_texture_func,
+    *,
+    label: str = "placeholder",
+    color: tuple[int, int, int, int] = (255, 0, 255, 255),
+    frames_per_direction: int = 1,
+    direction_order: Sequence[str] | None = None,
+    frame_size: int = 32,
+) -> SpriteAtlas:
+    """
+    Create a solid-color atlas so animation code can run without source art.
+    """
+
+    if frames_per_direction <= 0:
+        frames_per_direction = 1
+    order = tuple(direction_order or DEFAULT_DIRECTION_ORDER)
+    if not order:
+        order = DEFAULT_DIRECTION_ORDER
+    rows = len(order)
+    width = frame_size * frames_per_direction
+    height = frame_size * rows
+
+    image = Image.new("RGBA", (width, height), color=color)
+    try:
+        texture_id = load_texture_func(image=image, label=label)
+    finally:
+        image.close()
+
+    if texture_id is None:
+        raise RuntimeError(f"Unable to build placeholder sprite atlas '{label}'")
+
+    directions = _build_direction_cache(
+        image_width=width,
+        image_height=height,
+        direction_order=order,
+        frames_per_direction=frames_per_direction,
+        frame_width=frame_size,
+        frame_height=frame_size,
+        row_padding=0,
+    )
+    default_direction = next((d for d in order if d in directions), order[0])
+    return SpriteAtlas(
+        texture_id=texture_id,
+        image_size=(width, height),
+        frames_per_direction=frames_per_direction,
+        direction_order=list(order),
+        directions=directions,
+        default_direction=default_direction,
+        frame_width=frame_size,
+        frame_height=frame_size,
+        row_padding=0,
+    )

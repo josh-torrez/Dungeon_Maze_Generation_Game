@@ -1,72 +1,33 @@
-https://www.boristhebrave.com/2019/07/14/dungeon-generation-in-diablo-1/
-https://github.com/diasurgical/devilution/blob/master/
+## How the Game Fits Together
 
-## Dungeon Layout Contract
+This is the quick tour for anyone launching the dungeon crawler for the first time.
 
-The renderer and gameplay code consume dungeons exclusively through the
-`DungeonLayout` dataclass (`dungeon_layout.py`). Every future generator must
-populate the following fields:
+### Quick Start (Player View)
 
-- `width` / `height`: integer tile dimensions for the 2D grid.
-- `tiles`: raw numeric tile IDs (kept compatible with Diablo/SimpleDungeons sets).
-- `classes`: per-tile `TileType` tags so renderers can pick the correct atlas.
-- `edge_map`: `[x][z]` bitmask (N=1, W=2, S=4, E=8) for wall band placement.
-- `wall_slots`: `(x, z)` positions reserved for explicit wall meshes.
-- `metadata`: optional dictionary for generator-specific annotations.
+1. Run `main.py` with Python 3.12+.
+2. **Move** with `WASD` or the arrow keys (movement is diagonal because of the isometric view).
+3. **Attack** with the left mouse button.
+4. **Special** with the right mouse button: you cast an AOE ability that damages nearby enemies, heals you for the damage dealt, and instantly refreshes if it kills something.
+5. **Map** Press `TAB` to show the map of the dungeon revealing more areas as you explore
+6. **Debugging** While your map is open, `TAB`, press `` ~ `` to reveal the entire dungeon and allow you character to not take damage until toggled off
 
-For backwards compatibility `ClassicDungeon` now aliases `DungeonLayout`, meaning
-existing imports continue to function until the new hybrid generator lands.
+### Engine Overview
 
-## Generation Config Scaffolding
+1. `HybridDungeonGenerator` (or the fallback classic generator) creates a `DungeonLayout` that describes every tile plus metadata such as wall bands and stair locations.
+2. `classic_adapter.build_voxel_dungeon_from_classic()` turns that layout into voxel/grid data and sprite keys so the renderer knows what to draw.
+3. `draw_dungeon_iso_2d()` paints ground and walls, `render_enemies_iso()` draws each enemy, and the player renderer sits on top. Fog of war, lighting, and the map overlay all read from the same layout metadata.
 
-`DungeonGenerationConfig` defines the knobs that the upcoming hybrid generator
-must honor:
+### Gameplay Loop
 
-- `width` / `height`: grid bounds (mirrors the old function arguments).
-- `seed`: RNG seed (`None` => random).
-- `enable_boss_room`: preserve the current boss/stair placement behavior.
-- `enable_quest_rooms` & `quest_flags`: opt-in quest/set pieces when mixing Diablo layouts.
-- `simple_room_weight` / `diablo_room_weight`: ratio when blending SimpleDungeons rooms with Diablo L1 rooms.
-- `allow_boss_overwrite`: useful when testing prefab injections that may claim the boss slot.
+- Read keyboard/mouse input and convert it into diagonal movement.
+- Move the player using `Player.move()` (collision-aware) and update their animation.
+- Let every `Enemy.update()` decide whether to idle, chase, or swing.
+- Reveal fog around the player, keep the camera centered, redraw everything, and repeat ~60 times each second while you search for the exit stairs.
+- Tap `TAB` for the fullscreen map, press `` ~ `` to toggle debug fog reveal.
 
-`generate_classic_level` accepts an optional config object today so newer
-generators can drop in without having to re-thread parameters through the
-rendering entry points.
+### Player & Abilities
 
-## Diablo L1 Room Templates & Sprites
-
-- `diablo_tiles.py` enumerates the Diablo L1 tile IDs we currently replicate and
-  lists placeholder sprite keys (`required_sprite_key_map()`) that the renderer
-  should eventually provide. These keys are human-readable (e.g.
-  `l1_wall_arch_a`) to make asset tracking easier.
-- `diablo_rooms.py` recreates Diablo's chamber/hall/stair minisets via
-  `RoomTemplate` objects. Use `template_catalog()` to fetch every variant
-  (including the 16 chamber combinations, horizontal/vertical halls, and both
-  stair types) or `chamber_variants()`/`build_chamber(...)` for targeted access.
-- Templates expose doorway metadata so the hybrid generator can route corridors
-  exactly where Diablo would expect them, while the renderer can query the tile
-  IDs to pick the appropriate placeholder sprites until the real assets land.
-
-## Hybrid Generator Scaffolding
-
-- `hybrid_generator.py` introduces `HybridDungeonGenerator`, a staged pipeline
-  modeled after SimpleDungeons' BuildStage flow. Today it stamps a single
-  Diablo chamber prefab into the requested grid (so rendering/debugging can
-  begin) while keeping the stage transitions, retries, and metadata hooks we'll
-  need when full room placement/corridor stitching logic is ported.
-- `main.py` uses the hybrid generator by default. Set the environment variable
-  `DUNGEON_GEN_MODE=classic` before launching to fall back to the original
-  rectangular layout generator for comparison.
-- Set `DUNGEON_DEBUG_META=1` to print detailed hybrid metadata (room placements,
-  corridor connections, etc.) to the console for debugging.
-- `simple_prefabs.py` contains placeholder SimpleDungeons-style rooms. The hybrid
-  generator blends these with the Diablo chambers according to the
-  `simple_room_weight` / `diablo_room_weight` settings in
-  `DungeonGenerationConfig`, so you can exercise the mixing logic ahead of the
-  full asset import.
-- Dedicated start/end prefabs (with stairs up/down) are always placed first so
-  every layout has a spawn point and exit. Their positions are exposed via the
-  hybrid metadata (`start_room`, `end_room`).
-- `tile_atlas.py` now maps Diablo sprite keys (see `diablo_tiles.py`) to actual
-  atlas regions. When you add new textures/meshes, update the sprite map so the
-  renderer can resolve keys (missing keys are logged at load time).
+- **Movement**: WASD/arrows. The sprite faces whichever direction you pressed last.
+- **Basic attack**: Left click, single-target, follows the enemy archetype rules for damage.
+- **Special**: Right click fires the lifesteal shockwave (area damage, self-heal, cooldown refund on kill).
+- **Awareness tools**: The cursor highlights enemies/exits, fog distinguishes explored from unknown areas, and lighting helps you tell bright cleared regions from dark unexplored ones.

@@ -93,7 +93,7 @@ def _iter_tiles_isometric(min_x: int, max_x: int, min_z: int, max_z: int):
     """
     Yield (tx, tz) pairs in ScrollRT painting order.
     We traverse diagonals (increasing tx+tz) so far tiles draw first and
-    south/east tiles draw last, matching Diablo's painter ordering.
+    south/east tiles resolve last to match the painter order.
     """
     if min_x >= max_x or min_z >= max_z:
         return
