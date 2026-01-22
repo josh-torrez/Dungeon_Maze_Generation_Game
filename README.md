@@ -7,7 +7,7 @@ Quick start guide to how the game works.
 1. Run `main.py` with Python 3.12+.
 2. **Move** with `WASD` or the arrow keys (movement is diagonal because of the isometric view).
 3. **Attack** with the left mouse button.
-4. **Special** with the right mouse button: you cast an AOE ability that damages nearby enemies, heals you for the damage dealt, and instantly refreshes if it kills something.
+4. **Special** with the right mouse button: you cast an Area of Effect (AoE) ability that damages nearby enemies, heals you for the damage dealt, and instantly refreshes if it kills something.
 5. **Map** Press `TAB` to show the map of the dungeon revealing more areas as you explore
 6. **Debugging** While your map is open, `TAB`, press `` ~ `` to reveal the entire dungeon and allow you character to not take damage until toggled off
 
