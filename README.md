@@ -1,6 +1,6 @@
-## How the Game Fits Together
+## How It Works
 
-This is the quick tour for anyone launching the dungeon crawler for the first time.
+Quick start guide to how the game works.
 
 ### Quick Start (Player View)
 
