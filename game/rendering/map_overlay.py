@@ -27,7 +27,7 @@ from OpenGL.GL import (
     glPushMatrix,
     glVertex2f,
 )
-from fog_of_war import FogOfWar
+from game.systems.fog_of_war import FogOfWar
 
 FLOORISH = {"FLOOR", "PILLAR", "DOOR", "DOOR_L", "DOOR_R", "STAIRS"}
 WALLISH = {"WALL", "WALL_L", "WALL_R"}

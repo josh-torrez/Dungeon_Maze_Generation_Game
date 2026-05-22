@@ -9,14 +9,14 @@ from typing import List, Tuple, TYPE_CHECKING
 from OpenGL.GL import *
 from PIL import Image
 
-from player import SpriteLoader
-from perspective import iso_half_extents
-from shader_program import ShaderProgram
-from sprite_atlas import SpriteAnimationSet, load_sprite_atlas
+from game.entities.player import SpriteLoader
+from game.rendering.perspective import iso_half_extents
+from game.rendering.shader_program import ShaderProgram
+from game.assets_loaders.sprite_atlas import SpriteAnimationSet, load_sprite_atlas
 
 if TYPE_CHECKING:
-    from enemies import Enemy
-    from player import Player
+    from game.entities.enemies import Enemy
+    from game.entities.player import Player
 
 
 ARROW_DIRECTION_ORDER: Tuple[str, ...] = (

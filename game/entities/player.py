@@ -8,12 +8,12 @@ from typing import Any, Sequence, Tuple, TYPE_CHECKING
 
 from OpenGL.GL import *
 
-from perspective import DIABLO_ISO_ASPECT, iso_half_extents
-from shader_program import ShaderProgram
-from sprite_atlas import SpriteAtlas, SpriteAnimationSet
+from game.rendering.perspective import DIABLO_ISO_ASPECT, iso_half_extents
+from game.rendering.shader_program import ShaderProgram
+from game.assets_loaders.sprite_atlas import SpriteAtlas, SpriteAnimationSet
 
 if TYPE_CHECKING:
-    from enemies import Enemy
+    from game.entities.enemies import Enemy
 
 
 class SpriteLoader:

@@ -1,10 +1,45 @@
+# Isometric Dungeon Crawler
+
+Real-time isometric roguelike built with Python, Pygame, and OpenGL.
+
+## Setup
+
+Requires **Python 3.12+**.
+
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+Optional: use the classic dungeon generator instead of the default hybrid mode:
+
+```bash
+DUNGEON_GEN_MODE=classic python main.py
+```
+
+## Project Structure
+
+```
+├── main.py                 # Entry point
+├── requirements.txt
+├── Assets/                 # Sprite atlases and GLSL shaders
+└── game/
+    ├── paths.py            # Project root and asset directory helpers
+    ├── app/                # Main game loop and runtime
+    ├── generation/         # Dungeon layout and procedural generators
+    ├── rendering/          # Isometric draw pipeline, shaders, camera
+    ├── entities/           # Player, enemies, projectiles
+    ├── assets_loaders/     # Sprite and tile atlas loading
+    └── systems/            # Fog of war and lighting
+```
+
 ## How It Works
 
 Quick start guide to how the game works.
 
 ### Quick Start (Player View)
 
-1. Run `main.py` with Python 3.12+.
+1. Run `python main.py`.
 2. **Move** with `WASD` or the arrow keys (movement is diagonal because of the isometric view).
 3. **Attack** with the left mouse button.
 4. **Special** with the right mouse button: you cast an Area of Effect (AoE) ability that damages nearby enemies, heals you for the damage dealt, and instantly refreshes if it kills something.
@@ -31,3 +66,21 @@ Quick start guide to how the game works.
 - **Basic attack**: Left click, single-target, follows the enemy archetype rules for damage.
 - **Special**: Right click fires the lifesteal shockwave (area damage, self-heal, cooldown refund on kill).
 - **Awareness tools**: The cursor highlights enemies/exits, fog distinguishes explored from unknown areas, and lighting helps you tell bright cleared regions from dark unexplored ones.
+
+## Resume (ATS-Friendly)
+
+Use this section when describing the project on a resume or LinkedIn.
+
+**Project title:** Isometric Dungeon Crawler — Python Game Engine
+
+**One-line summary:** Developed a real-time isometric roguelike in Python using Pygame and OpenGL, featuring procedural dungeon generation, sprite-atlas animation, fog of war, and combat systems.
+
+**Bullet points:**
+
+- Architected and refactored a modular Python game codebase by organizing 20+ modules into a layered `game/` package (generation, rendering, entities, systems) and establishing project standards (`.gitignore`, `requirements.txt`, documented setup).
+- Built procedural dungeon generation combining hybrid room-based and classic tile algorithms with shared layout metadata for rendering, fog of war, and map overlay.
+- Implemented isometric 2.5D rendering pipeline with OpenGL shaders, sprite atlases, dynamic lighting, and per-tile visibility (fog of war).
+- Developed player and enemy entity systems with 8-direction sprite animation, collision-aware movement, projectile combat, and AI state machines (idle, chase, attack).
+- Integrated pygame input loop at ~60 FPS with HUD, fullscreen map overlay, debug tooling, and multi-floor dungeon progression.
+
+**Skills (keyword line):** Python, Pygame, OpenGL, Pillow, procedural generation, game loops, sprite atlases, 2D/2.5D graphics, software architecture, refactoring, Git

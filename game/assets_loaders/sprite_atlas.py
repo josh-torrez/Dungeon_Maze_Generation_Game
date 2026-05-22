@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from game.paths import ASSETS_DIR
 from dataclasses import dataclass
 import os
 from typing import Dict, List, Sequence
@@ -106,8 +107,7 @@ def load_sprite_atlas(
         rows = len(direction_order)
 
     if image_path is None:
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        image_path = os.path.join(base_dir, "Assets", "sprite_atlas.png")
+        image_path = str(ASSETS_DIR / "sprite_atlas.png")
 
     tex_id = load_texture_func(image_path)
     if tex_id is None:

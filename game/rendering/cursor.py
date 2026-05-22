@@ -22,9 +22,9 @@ from OpenGL.GL import (
     glVertex2f,
 )
 
-from enemies import Enemy, pick_enemy_at_screen_pos
-from perspective import iso_half_extents
-from shader_program import ShaderProgram
+from game.entities.enemies import Enemy, pick_enemy_at_screen_pos
+from game.rendering.perspective import iso_half_extents
+from game.rendering.shader_program import ShaderProgram
 
 
 @dataclass

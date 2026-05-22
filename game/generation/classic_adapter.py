@@ -3,9 +3,9 @@
 from __future__ import annotations
 from typing import Any
 
-from classic_dungeon import TileType
-from diablo_tiles import describe_tile
-from dungeon_layout import DungeonLayout
+from game.generation.dungeon_layout import TileType
+from game.generation.diablo_tiles import describe_tile
+from game.generation.dungeon_layout import DungeonLayout
 
 
 def build_voxel_dungeon_from_classic(

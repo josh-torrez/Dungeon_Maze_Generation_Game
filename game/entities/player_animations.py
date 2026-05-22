@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 from typing import Dict, Optional, Sequence
 
-from sprite_atlas import (
+from game.assets_loaders.sprite_atlas import (
     SpriteAnimationSet,
     SpriteAtlas,
     load_sprite_atlas,

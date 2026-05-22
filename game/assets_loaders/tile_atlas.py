@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from game.paths import ASSETS_DIR
 from dataclasses import dataclass, field
 import os
 from typing import Dict
 
 from PIL import Image
 
-from diablo_tiles import required_sprite_key_map
+from game.generation.diablo_tiles import required_sprite_key_map
 
 
 @dataclass
@@ -54,8 +55,7 @@ ATLAS_PAD = 1  # 1px border between cells
 
 def load_dungeon_atlas(load_texture_func, image_path: str | None = None) -> DungeonAtlas:
     if image_path is None:
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        image_path = os.path.join(base_dir, "Assets", "tile_atlas.png")
+        image_path = str(ASSETS_DIR / "tile_atlas.png")
 
     tex_id = load_texture_func(image_path)
 

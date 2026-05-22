@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Sequence
 
-from classic_dungeon import (
+from game.generation.classic_dungeon import (
     DOOR_HORIZONTAL_ID,
     DOOR_VERTICAL_ID,
     STAIRS_DOWN_PIECE_A_ID,

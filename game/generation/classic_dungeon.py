@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from dungeon_layout import DungeonGenerationConfig, DungeonLayout, TileType
+from game.generation.dungeon_layout import DungeonGenerationConfig, DungeonLayout, TileType
 
 
 FLOOR_ID = 1
@@ -22,9 +22,6 @@ EDGE_W = 2
 EDGE_S = 4
 EDGE_E = 8
 
-
-# Backwards compatibility for existing imports
-ClassicDungeon = DungeonLayout
 
 
 def classify_tile(tile_id: int) -> TileType:

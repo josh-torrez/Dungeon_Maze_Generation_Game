@@ -3,10 +3,10 @@ from dataclasses import dataclass, field
 import math
 
 from OpenGL.GL import *
-from tile_atlas import AtlasRegion, DungeonAtlas
-from perspective import ViewState, iso_half_extents  # type hints only, optional
-from shader_program import ShaderProgram
-from lighting import LightSource, light_signature, sample_tile_light
+from game.assets_loaders.tile_atlas import AtlasRegion, DungeonAtlas
+from game.rendering.perspective import ViewState, iso_half_extents  # type hints only, optional
+from game.rendering.shader_program import ShaderProgram
+from game.systems.lighting import LightSource, light_signature, sample_tile_light
 
 
 # ------------------------------------------------------------

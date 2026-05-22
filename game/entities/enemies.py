@@ -42,11 +42,12 @@ from OpenGL.GL import (
 )
 from PIL import Image
 
-from dungeon_layout import DungeonLayout, TileType
-from perspective import DIABLO_ISO_ASPECT, iso_half_extents
-from player import SpriteLoader, collides_with_world, occlusion_alpha_for_tile
-from shader_program import ShaderProgram
-from sprite_atlas import (
+from game.generation.dungeon_layout import DungeonLayout, TileType
+from game.rendering.perspective import DIABLO_ISO_ASPECT, iso_half_extents
+from game.entities.player import SpriteLoader, collides_with_world, occlusion_alpha_for_tile
+from game.rendering.shader_program import ShaderProgram
+from game.paths import ASSETS_DIR
+from game.assets_loaders.sprite_atlas import (
     DEFAULT_DIRECTION_ORDER,
     DirectionAnimation,
     SpriteAnimationSet,
@@ -937,7 +938,7 @@ def load_enemy_sprite_sets(
     """
 
     if assets_dir is None:
-        base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Assets")
+        base_dir = str(ASSETS_DIR)
     else:
         base_dir = assets_dir
 

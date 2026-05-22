@@ -4,16 +4,16 @@ import random
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
-from classic_dungeon import (
+from game.generation.classic_dungeon import (
     STAIRS_DOWN_ID,
     STAIRS_DOWN_PIECE_A_ID,
     STAIRS_DOWN_PIECE_B_ID,
     STAIRS_DOWN_PIECE_C_ID,
     STAIRS_DOWN_PIECE_D_ID,
 )
-from dungeon_layout import DungeonGenerationConfig, DungeonLayout, TileType
-from diablo_rooms import RoomTemplate, end_room_prefab, simple_prefabs, start_room_prefab
-from diablo_tiles import describe_tile
+from game.generation.dungeon_layout import DungeonGenerationConfig, DungeonLayout, TileType
+from game.generation.diablo_rooms import RoomTemplate, end_room_prefab, simple_prefabs, start_room_prefab
+from game.generation.diablo_tiles import describe_tile
 
 START_STAIR_TILE_IDS = {57, 58, 59, 60}
 END_STAIR_TILE_IDS = {

@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, Mapping
 
-from classic_dungeon import (
+from game.generation.classic_dungeon import (
     STAIRS_DOWN_PIECE_A_ID,
     STAIRS_DOWN_PIECE_B_ID,
     STAIRS_DOWN_PIECE_C_ID,
     STAIRS_DOWN_PIECE_D_ID,
 )
-from dungeon_layout import TileType
+from game.generation.dungeon_layout import TileType
 
 
 @dataclass(frozen=True)
